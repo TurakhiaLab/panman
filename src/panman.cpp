@@ -18,18 +18,25 @@
 #include <mutex>
 #include <chrono>
 #include <filesystem>
+#include <cctype>
 #include <set>
 #include <boost/iostreams/filter/lzma.hpp>
 #include <typeinfo>
+#include <sstream>
 #include <capnp/serialize.h>
 #include <capnp/any.h>
 #include <kj/io.h>
 #include <limits>
+#include <functional>
+#include <numeric>
+#include <stdexcept>
 
 #include "chaining.cpp"
 #include "rotation.cpp"
 #include "fitchSankoff.cpp"
 #include "summary.cpp"
+#include "constructionProgress.hpp"
+#include "chromosomeRanges.cpp"
 #include "fasta.cpp"
 #include "maf.cpp"
 #include "vcf.cpp"
@@ -41,81 +48,155 @@
 #include "panman2usher.cpp"
 #include "consensus.cpp"
 #include "ratioTest.cpp"
+#include "network.cpp"
+#include "toTrees.cpp"
 #include "panmanUtils.hpp"
 
 constexpr size_t NEWICK_CHUNK_SIZE = 1 * 1024 * 1024;
 
-char panmanUtils::getNucleotideFromCode(int code) {
-    switch(code) {
-    case 1:
-        return 'A';
-    case 2:
-        return 'C';
-    case 4:
-        return 'G';
-    case 8:
-        return 'T';
-    case 5:
-        return 'R';
-    case 10:
-        return 'Y';
-    case 6:
-        return 'S';
-    case 9:
-        return 'W';
-    case 12:
-        return 'K';
-    case 3:
-        return 'M';
-    case 14:
-        return 'B';
-    case 13:
-        return 'D';
-    case 11:
-        return 'H';
-    case 7:
-        return 'V';
-    case 15:
-        return 'N';
-    default:
-        return '-';
+namespace {
+
+// PanMAN stores block consensus without '-' columns; gap columns live in GapList
+// (nucPosition, nucGapLength) with gaps attached to the left of each position.
+// Trailing gaps attach to a dummy position at index gapFree.length().
+struct MafGappedConsensus {
+    std::string gapFree;
+    std::vector< std::pair< uint32_t, uint32_t > > gaps;
+    // gapped index -> (gap-free nucPosition, gapPos); gapPos == -1 for consensus row
+    std::vector< std::pair< int, int > > oldToNew;
+};
+
+MafGappedConsensus parseMafGappedConsensus(const std::string& gapped) {
+    MafGappedConsensus out;
+    out.oldToNew.resize(gapped.size());
+    size_t pendingGap = 0;
+    for(size_t oldPos = 0; oldPos < gapped.size(); oldPos++) {
+        if(gapped[oldPos] == '-') {
+            pendingGap++;
+            out.oldToNew[oldPos] = {(int)out.gapFree.size(), (int)pendingGap - 1};
+        } else {
+            if(pendingGap > 0) {
+                out.gaps.emplace_back((uint32_t)out.gapFree.size(), (uint32_t)pendingGap);
+                pendingGap = 0;
+            }
+            out.oldToNew[oldPos] = {(int)out.gapFree.size(), -1};
+            out.gapFree.push_back(gapped[oldPos]);
+        }
     }
+    if(pendingGap > 0) {
+        out.gaps.emplace_back((uint32_t)out.gapFree.size(), (uint32_t)pendingGap);
+    }
+    return out;
+}
+
+} // namespace
+
+#include "mafConstruction.cpp"
+
+char panmanUtils::getNucleotideFromCode(int code) {
+    return getSymbolFromCode(code, getActiveAlphabet());
 }
 
 char panmanUtils::getCodeFromNucleotide(char nuc) {
-    switch(nuc) {
-    case 'A':
-        return 1;
-    case 'C':
-        return 2;
-    case 'G':
-        return 4;
-    case 'T':
-        return 8;
-    case 'R':
-        return 5;
-    case 'Y':
-        return 10;
-    case 'S':
-        return 6;
-    case 'W':
-        return 9;
-    case 'K':
-        return 12;
-    case 'M':
-        return 3;
-    case 'B':
-        return 14;
-    case 'D':
-        return 13;
-    case 'H':
-        return 11;
-    case 'V':
-        return 7;
-    case 'N':
-        return 15;
-    default:
-        return 0;
+    return getCodeFromSymbol(nuc, getActiveAlphabet());
+}
+
+char panmanUtils::getSymbolFromCode(int code, Alphabet alphabet) {
+    if(alphabet == Alphabet::PROTEIN) {
+        switch(code) {
+        case 1: return 'A';
+        case 2: return 'C';
+        case 3: return 'D';
+        case 4: return 'E';
+        case 5: return 'F';
+        case 6: return 'G';
+        case 7: return 'H';
+        case 8: return 'I';
+        case 9: return 'K';
+        case 10: return 'L';
+        case 11: return 'M';
+        case 12: return 'N';
+        case 13: return 'P';
+        case 14: return 'Q';
+        case 15: return 'R';
+        case 16: return 'S';
+        case 17: return 'T';
+        case 18: return 'V';
+        case 19: return 'W';
+        case 20: return 'Y';
+        case 21: return 'X';
+        default: return '-';
+        }
+    }
+
+    switch(code) {
+    case 1: return 'A';
+    case 2: return 'C';
+    case 4: return 'G';
+    case 8: return 'T';
+    case 5: return 'R';
+    case 10: return 'Y';
+    case 6: return 'S';
+    case 9: return 'W';
+    case 12: return 'K';
+    case 3: return 'M';
+    case 14: return 'B';
+    case 13: return 'D';
+    case 11: return 'H';
+    case 7: return 'V';
+    case 15: return 'N';
+    default: return '-';
+    }
+}
+
+char panmanUtils::getCodeFromSymbol(char symbol, Alphabet alphabet) {
+    char c = static_cast<char>(std::toupper(static_cast<unsigned char>(symbol)));
+    if(alphabet == Alphabet::PROTEIN) {
+        switch(c) {
+        case 'A': return 1;
+        case 'C': return 2;
+        case 'D': return 3;
+        case 'E': return 4;
+        case 'F': return 5;
+        case 'G': return 6;
+        case 'H': return 7;
+        case 'I': return 8;
+        case 'K': return 9;
+        case 'L': return 10;
+        case 'M': return 11;
+        case 'N': return 12;
+        case 'P': return 13;
+        case 'Q': return 14;
+        case 'R': return 15;
+        case 'S': return 16;
+        case 'T': return 17;
+        case 'V': return 18;
+        case 'W': return 19;
+        case 'Y': return 20;
+        case 'X': return 21;
+        case '-': return 0;
+        default: return 21;
+        }
+    }
+
+    switch(c) {
+    case 'A': return 1;
+    case 'C': return 2;
+    case 'G': return 4;
+    case 'T': return 8;
+    case 'R': return 5;
+    case 'Y': return 10;
+    case 'S': return 6;
+    case 'W': return 9;
+    case 'K': return 12;
+    case 'M': return 3;
+    case 'B': return 14;
+    case 'D': return 13;
+    case 'H': return 11;
+    case 'V': return 7;
+    case 'N': return 15;
+    case '-': return 0;
+    default: return 15;
     }
 }
 
@@ -176,6 +257,14 @@ std::vector<int> getSankoffVector(char nuc) {
 
 // For reverse complement
 char panmanUtils::getComplementCharacter(char nuc) {
+    return getComplementCharacter(nuc, getActiveAlphabet());
+}
+
+char panmanUtils::getComplementCharacter(char nuc, Alphabet alphabet) {
+    if(alphabet == Alphabet::PROTEIN) {
+        return nuc;
+    }
+
     switch(nuc) {
     case 'A':
         return 'T';
@@ -235,23 +324,28 @@ panmanUtils::Node::Node(std::string id, Node* par, float len) {
     par->children.push_back(this);
 }
 
-panmanUtils::Block::Block(size_t pBlockId, std::string seq) {
+panmanUtils::Block::Block(size_t pBlockId, std::string seq, Alphabet alphabet_, int64_t blockLength_) {
     primaryBlockId = pBlockId;
     secondaryBlockId = -1;
-    for(size_t i = 0; i < seq.length(); i+=8) {
+    const auto& codec = getCodec(alphabet_);
+    const size_t codesPerWord = codec.codesPerWord();
+    for(size_t i = 0; i < seq.length(); i += codesPerWord) {
         uint32_t currentConsensusSeq = 0;
-        for(size_t j = i; j < std::min(i+8, seq.length()); j++) {
-            int code = panmanUtils::getCodeFromNucleotide(seq[j]);
-            currentConsensusSeq^=(code << (4*(7-(j-i))));
+        for(size_t j = i; j < std::min(i + codesPerWord, seq.length()); j++) {
+            int code = panmanUtils::getCodeFromSymbol(seq[j], alphabet_);
+            currentConsensusSeq ^= (static_cast<uint32_t>(code)
+                                    << (codec.bitsPerSymbol * (codesPerWord - 1 - (j - i))));
         }
         consensusSeq.push_back(currentConsensusSeq);
     }
+    blockLength = blockLength_;
 }
 
-panmanUtils::Block::Block(int32_t pBlockId, int32_t sBlockId, const std::vector< uint32_t >& seq) {
+panmanUtils::Block::Block(int32_t pBlockId, int32_t sBlockId, const std::vector< uint32_t >& seq, int64_t blockLength_) {
     primaryBlockId = pBlockId;
     secondaryBlockId = sBlockId;
     consensusSeq = seq;
+    blockLength = blockLength_;
 }
 
 void panmanUtils::stringSplit (std::string const& s, char delim, std::vector<std::string>& words) {
@@ -571,13 +665,7 @@ void panmanUtils::Tree::assignMutationsToNodes(Node* root, size_t& currentIndex,
     
     for (auto nodeMutations: storedNode[currentIndex].getMutations()){
         auto countt = 0;
-        for (auto nucMut: nodeMutations.getNucMutation()){
-            // if (nucMut.getNucPosition()==0){
-            // std::cout << "\t Reading " << countt << " "<< nucMut.getNucPosition() << " " << 
-            //                       nucMut.getMutInfo() << " " << 
-            //                       nucMut.getNucGapPosition() << " " << 
-            //                       nucMut.getNucGapExist() << std::endl;
-            // }
+        for (auto nucMut: nodeMutations.getNucMutation()){                                  
             storedNucMutation.push_back( panmanUtils::NucMut(nucMut,
                                          nodeMutations.getBlockId(),
                                          nodeMutations.getBlockGapExist()));
@@ -810,9 +898,215 @@ std::vector<std::pair<int, char>> parseWalk(const std::string& walkStr) {
     return nodes;
 }
 
+void panmanUtils::Tree::readMAF(std::ifstream& fin, MAFBlockGraph& graph) {
+
+    if(!fin) throw std::runtime_error("Cannot open input MAF file.");
+    ConstructionProgress inputProgress;
+    size_t inputBytes=0, totalBytes=0, rowCount=0, lineCount=0;
+    const auto initialPosition=fin.tellg();
+    if(initialPosition>=std::streampos(0)) {
+        fin.seekg(0,std::ios::end);
+        const auto endPosition=fin.tellg();
+        fin.clear();fin.seekg(initialPosition);
+        if(endPosition>=initialPosition)totalBytes=static_cast<size_t>(endPosition-initialPosition);
+    } else fin.clear();
+    auto reportInput=[&](bool force=false,const std::string& extra=std::string()) {
+        std::string detail="bytes; blocks="+std::to_string(graph.consensusByGroup.size())+
+            "; rows="+std::to_string(rowCount)+"; genomes="+std::to_string(graph.seqOrder.size());
+        if(!extra.empty())detail+="; "+extra;
+        inputProgress.update("Reading MAF",totalBytes?std::min(inputBytes,totalBytes):inputBytes,totalBytes,detail,force);
+    };
+    reportInput(true);
+    std::string line;
+    std::string blockChromosome;
+    std::set<std::string> seenChromosomes;
+    std::vector<std::string> tips;
+    for(const auto& node : allNodes) {
+        if(node.second->children.empty()) tips.push_back(node.first);
+    }
+    // Exact tip names retain their original meaning. Otherwise match the
+    // longest sample prefix, so sample IDs themselves may contain dots.
+    std::sort(tips.begin(), tips.end(), [](const std::string& a, const std::string& b) {
+        return a.size() != b.size() ? a.size() > b.size() : a < b;
+    });
+
+    // A single aligned row of an alignment record.
+    struct AlignmentEntry {
+        std::string seqName;
+        int64_t start;
+        bool strand;
+        std::string alignedSeq;
+        int64_t forwardStart;
+        std::string chromosome;
+        int64_t sourceSize;
+        std::string source, lowercase;
+    };
+    std::vector<AlignmentEntry> currentBlock;
+
+    // Each alignment record defines its own homology group.
+    std::unordered_map<std::string, bool> seenSeq;
+
+    auto processBlock = [&]() {
+        if (currentBlock.empty()) return;
+
+        // Build gapped consensus: most frequent character at each column.
+        size_t alnLen = currentBlock[0].alignedSeq.size();
+        std::string consensus(alnLen, '-');
+        for (size_t pos = 0; pos < alnLen; pos++) {
+            if((pos & 65535)==0 && pos)reportInput(false,"consensus columns="+std::to_string(pos)+"/"+std::to_string(alnLen));
+            std::unordered_map<char, int> freq;
+            for (auto& entry : currentBlock) {
+                if (pos < entry.alignedSeq.size()) {
+                    freq[entry.alignedSeq[pos]]++;
+                }
+            }
+            char best = '-';
+            int bestCount = -1;
+            for (auto& kv : freq) {
+                if (kv.second > bestCount || (kv.second == bestCount && kv.first < best)) {
+                    bestCount = kv.second;
+                    best = kv.first;
+                }
+            }
+            consensus[pos] = best;
+        }
+
+        int group = graph.consensusByGroup.size();
+        graph.consensusByGroup.push_back(consensus);
+        graph.chromosomeByGroup.push_back(blockChromosome);
+
+        // One occurrence per aligned row. Within-record duplications (the same
+        // sequence appearing twice) simply become two occurrences of the group.
+        for (auto& entry : currentBlock) {
+            if (!seenSeq[entry.seqName]) {
+                seenSeq[entry.seqName] = true;
+                graph.seqOrder.push_back(entry.seqName);
+            }
+            graph.seqOccs[entry.seqName].push_back(
+                {group, entry.alignedSeq, entry.strand, entry.start, entry.forwardStart, entry.chromosome, entry.sourceSize, entry.source, entry.lowercase});
+        }
+
+        currentBlock.clear();
+    };
+
+    while (std::getline(fin, line)) {
+        inputBytes+=line.size()+1;
+        if((++lineCount & 1023)==0)reportInput();
+        if(line.find_first_not_of(" \t\r") == std::string::npos) {
+            processBlock();
+            continue;
+        }
+        if(line[0] == '#') continue;
+
+        if (line[0] == 'a') {
+            processBlock();
+            continue;
+        }
+
+        if (line[0] == 's') {
+            std::istringstream iss(line);
+            std::string tag, seqName, strandStr, alignedSeq;
+            int64_t start, srcSize;
+            int size;
+
+            if(!(iss >> tag >> seqName >> start >> size >> strandStr >> srcSize >> alignedSeq)
+               || (strandStr != "+" && strandStr != "-") || start < 0 || size < 0
+               || srcSize < size || start > srcSize - size
+               || (size_t)size != (size_t)std::count_if(alignedSeq.begin(), alignedSeq.end(),
+                                                      [](char c) { return c != '-'; })) {
+                throw std::runtime_error("Invalid MAF s row: " + line);
+            }
+            std::string sample, chromosome = "chr0";
+            bool qualified = false;
+            auto exact = allNodes.find(seqName);
+            if(exact != allNodes.end() && exact->second->children.empty()) {
+                sample = seqName;
+            } else {
+                for(const auto& tip : tips) {
+                    if(seqName.size() > tip.size() + 1
+                       && seqName.compare(0, tip.size() + 1, tip + ".") == 0) {
+                        sample = tip;
+                        chromosome = seqName.substr(tip.size() + 1);
+                        qualified = true;
+                        break;
+                    }
+                }
+            }
+            if(sample.empty()) throw std::runtime_error("MAF source '" + seqName
+                + "' must match a Newick tip or use <tip>.<chromosome>.");
+            graph.qualifiedSources = graph.qualifiedSources || qualified;
+            if(currentBlock.empty()) blockChromosome = chromosome;
+            if(seenChromosomes.insert(chromosome).second) graph.chromosomeOrder.push_back(chromosome);
+            if(!currentBlock.empty() && alignedSeq.size() != currentBlock.front().alignedSeq.size())
+                throw std::runtime_error("MAF rows in one alignment record must have equal widths.");
+            // Qualified sources use forward chromosome coordinates for ordering,
+            // regardless of the strand of the aligned row.
+            int64_t forwardStart = strandStr == "-" ? srcSize - start - size : start;
+            std::string lowercase;
+            for(size_t i=0;i<alignedSeq.size();) {
+                if(!std::islower(static_cast<unsigned char>(alignedSeq[i]))) {++i;continue;}
+                size_t first=i++;
+                while(i<alignedSeq.size() && std::islower(static_cast<unsigned char>(alignedSeq[i])))++i;
+                lowercase+=std::to_string(first)+":"+std::to_string(i)+",";
+            }
+            if(lowercase.empty())lowercase=".";
+            std::transform(alignedSeq.begin(),alignedSeq.end(),alignedSeq.begin(),[](unsigned char c){return std::toupper(c);});
+            for(char c:alignedSeq) {
+                int code=getCodeFromSymbol(c,alphabet);
+                if(code<0 || code>=getCodec(alphabet).stateCount || getSymbolFromCode(code,alphabet)!=c)
+                    throw std::runtime_error("Unsupported MAF symbol: "+std::string(1,c));
+            }
+            currentBlock.push_back({sample, start, strandStr == "+", alignedSeq, forwardStart, chromosome, srcSize, seqName, lowercase});
+            ++rowCount;
+        }
+    }
+
+    // Process the last record
+    processBlock();
+    reportInput(true,"complete; chromosome/scaffold names="+std::to_string(graph.chromosomeOrder.size()));
+
+    for(const auto& tip : tips) {
+        if(!seenSeq[tip]) graph.seqOrder.push_back(tip);
+    }
+
+    // Order each sequence's occurrences by MAF start coordinate.
+    ConstructionProgress sortingProgress;
+    size_t sortedGenomes=0;
+    sortingProgress.update("Sorting input occurrences",0,graph.seqOccs.size(),"genomes",true);
+    for (auto& kv : graph.seqOccs) {
+        if(graph.qualifiedSources) {
+            for(auto& occurrence : kv.second) occurrence.start = occurrence.forwardStart;
+        }
+        std::stable_sort(kv.second.begin(), kv.second.end(),
+                         [](const MAFBlockGraph::Occ& a, const MAFBlockGraph::Occ& b) {
+                             return a.start < b.start;
+                         });
+        ++sortedGenomes;
+        sortingProgress.update("Sorting input occurrences",sortedGenomes,graph.seqOccs.size(),
+            "genome="+kv.first+"; blocks="+std::to_string(kv.second.size()),sortedGenomes==graph.seqOccs.size());
+    }
+}
+
+void printSeqToBlocks(
+    std::unordered_map<std::string, std::map<int, std::string>>& seqToBlockSeqs, 
+    std::unordered_map<std::string, std::vector<std::pair<int, bool>>>& seqToBlocks,
+    std::string sequenceName) {
+    std::cout << "Sequence: " << sequenceName << std::endl;
+    for (auto& block : seqToBlockSeqs[sequenceName]) {
+        std::cout << block.first << "\t" << block.second.size() << "\t" << block.second << std::endl;
+    }
+
+    for (auto& block : seqToBlocks[sequenceName]) {
+        std::cout << block.first << "\t" << block.second << std::endl;
+    }
+}
 
 panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE ftype,
-                        std::string reference, std::string refSeqFile, bool legacyChaining, bool pgTreeGuided) {
+                        std::string reference, std::string refSeqFile, Alphabet alphabetInput,
+                        bool legacyChaining, bool pgTreeGuided) {
+    alphabet = alphabetInput;
+    setActiveAlphabet(alphabet);
+
     if(ftype == panmanUtils::FILE_TYPE::GFA) {
         std::map< std::string, std::string > nodes;
         std::map< std::string, std::vector< std::pair<std::string, bool> > > paths;
@@ -1125,7 +1419,7 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
         bool polytomy = hasPolytomy(root);
 
         for(size_t i = 0; i < topoArray.size(); i++) {
-            blocks.emplace_back(i, pg.stringIdToConsensusSeq[pg.intIdToStringId[topoArray[i]]]);
+            blocks.emplace_back(i, pg.stringIdToConsensusSeq[pg.intIdToStringId[topoArray[i]]], alphabet, pg.stringIdToConsensusSeq[pg.intIdToStringId[topoArray[i]]].size());
         }
 
         for(size_t i = 0; i < topoArray.size(); i++) {
@@ -1323,6 +1617,7 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
 
            
             tbb::parallel_for((size_t) 0, sequence.size(), [&](size_t j) {
+                const int sankoffStateCount = static_cast<int>(getCodec(alphabet).stateCount);
                 tbb::parallel_for((size_t)0, sequence[j].second.size(), [&](size_t k) {
                     if(!polytomy) {
                         // Not a polytomy. Applying Fitch.
@@ -1334,7 +1629,7 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
                             if(reference.length()) {
                                 if(u.first.find(reference) != std::string::npos) {
                                     if(u.second[j].second[k] != '-') {
-                                        defaultState = (1 << getCodeFromNucleotide(u.second[j].second[k]));
+                                        defaultState = (1 << getCodeFromSymbol(u.second[j].second[k], alphabet));
                                     } else {
                                         defaultState = 1;
                                     }
@@ -1342,21 +1637,21 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
                             }
 
                             if(u.second[j].second[k] != '-') {
-                                states[u.first] = (1 << getCodeFromNucleotide(u.second[j].second[k]));
+                                states[u.first] = (1 << getCodeFromSymbol(u.second[j].second[k], alphabet));
                             } else {
                                 states[u.first] = 1;
                             }
                         }
                         nucFitchForwardPass(root, states);
                         if(defaultState != -1) {
-                            nucFitchBackwardPass(root, states, (1 << getCodeFromNucleotide(sequence[j].second[k])), defaultState);
+                            nucFitchBackwardPass(root, states, (1 << getCodeFromSymbol(sequence[j].second[k], alphabet)), defaultState);
                         } else {
-                            nucFitchBackwardPass(root, states, (1 << getCodeFromNucleotide(sequence[j].second[k])));
+                            nucFitchBackwardPass(root, states, (1 << getCodeFromSymbol(sequence[j].second[k], alphabet)));
                         }
-                        nucFitchAssignMutations(root, states, mutations, (1 << getCodeFromNucleotide(sequence[j].second[k])));
+                        nucFitchAssignMutations(root, states, mutations, (1 << getCodeFromSymbol(sequence[j].second[k], alphabet)));
                         for(auto mutation: mutations) {
                             nodeMutexes[mutation.first].lock();
-                            gapMutations[mutation.first].push_back(std::make_tuple((int)i, -1, j, k, mutation.second.first, getCodeFromNucleotide(mutation.second.second)));
+                            gapMutations[mutation.first].push_back(std::make_tuple((int)i, -1, j, k, mutation.second.first, getCodeFromSymbol(mutation.second.second, alphabet)));
                             nodeMutexes[mutation.first].unlock();
                         }
                     } else {
@@ -1370,16 +1665,16 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
                             if(reference.length()) {
                                 if(u.first.find(reference) != std::string::npos) {
                                     if(u.second[j].second[k] != '-') {
-                                        defaultState = getCodeFromNucleotide(u.second[j].second[k]);
+                                        defaultState = getCodeFromSymbol(u.second[j].second[k], alphabet);
                                     } else {
                                         defaultState = 0;
                                     }
                                 }
                             }
 
-                            std::vector< int > currentState(16, SANKOFF_INF);
+                            std::vector< int > currentState(sankoffStateCount, SANKOFF_INF);
                             if(u.second[j].second[k] != '-') {
-                                currentState[getCodeFromNucleotide(u.second[j].second[k])] = 0;
+                                currentState[getCodeFromSymbol(u.second[j].second[k], alphabet)] = 0;
                             } else {
                                 currentState[0] = 0;
                             }
@@ -1387,14 +1682,14 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
                         }
                         nucSankoffForwardPass(root, stateSets);
                         if(defaultState != -1) {
-                            nucSankoffBackwardPass(root, stateSets, states, getCodeFromNucleotide(sequence[j].second[k]), defaultState);
+                            nucSankoffBackwardPass(root, stateSets, states, getCodeFromSymbol(sequence[j].second[k], alphabet), defaultState);
                         } else {
-                            nucSankoffBackwardPass(root, stateSets, states, getCodeFromNucleotide(sequence[j].second[k]));
+                            nucSankoffBackwardPass(root, stateSets, states, getCodeFromSymbol(sequence[j].second[k], alphabet));
                         }
-                        nucSankoffAssignMutations(root, states, mutations, getCodeFromNucleotide(sequence[j].second[k]));
+                        nucSankoffAssignMutations(root, states, mutations, getCodeFromSymbol(sequence[j].second[k], alphabet));
                         for(auto mutation: mutations) {
                             nodeMutexes[mutation.first].lock();
-                            gapMutations[mutation.first].push_back(std::make_tuple((int)i, -1, j, k, mutation.second.first, getCodeFromNucleotide(mutation.second.second)));
+                            gapMutations[mutation.first].push_back(std::make_tuple((int)i, -1, j, k, mutation.second.first, getCodeFromSymbol(mutation.second.second, alphabet)));
                             nodeMutexes[mutation.first].unlock();
                         }
                     }
@@ -1409,7 +1704,7 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
                         if(reference.length()) {
                             if(u.first.find(reference) != std::string::npos) {
                                 if(u.second[j].first != '-') {
-                                    defaultState = (1 << getCodeFromNucleotide(u.second[j].first));
+                                    defaultState = (1 << getCodeFromSymbol(u.second[j].first, alphabet));
                                 } else {
                                     defaultState = 1;
                                 }
@@ -1417,21 +1712,21 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
                         }
 
                         if(u.second[j].first != '-') {
-                            states[u.first] = (1 << getCodeFromNucleotide(u.second[j].first));
+                            states[u.first] = (1 << getCodeFromSymbol(u.second[j].first, alphabet));
                         } else {
                             states[u.first] = 1;
                         }
                     }
                     nucFitchForwardPass(root, states);
                     if(defaultState != -1) {
-                        nucFitchBackwardPass(root, states, (1 << getCodeFromNucleotide(sequence[j].first)), defaultState);
+                        nucFitchBackwardPass(root, states, (1 << getCodeFromSymbol(sequence[j].first, alphabet)), defaultState);
                     } else {
-                        nucFitchBackwardPass(root, states, (1 << getCodeFromNucleotide(sequence[j].first)));
+                        nucFitchBackwardPass(root, states, (1 << getCodeFromSymbol(sequence[j].first, alphabet)));
                     }
-                    nucFitchAssignMutations(root, states, mutations, (1 << getCodeFromNucleotide(sequence[j].first)));
+                    nucFitchAssignMutations(root, states, mutations, (1 << getCodeFromSymbol(sequence[j].first, alphabet)));
                     for(auto mutation: mutations) {
                         nodeMutexes[mutation.first].lock();
-                        nonGapMutations[mutation.first].push_back(std::make_tuple((int)i, -1, j, -1, mutation.second.first, getCodeFromNucleotide(mutation.second.second)));
+                        nonGapMutations[mutation.first].push_back(std::make_tuple((int)i, -1, j, -1, mutation.second.first, getCodeFromSymbol(mutation.second.second, alphabet)));
                         nodeMutexes[mutation.first].unlock();
                     }
                 } else {
@@ -1445,16 +1740,16 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
                         if(reference.length()) {
                             if(u.first.find(reference) != std::string::npos) {
                                 if(u.second[j].first != '-') {
-                                    defaultState = getCodeFromNucleotide(u.second[j].first);
+                                    defaultState = getCodeFromSymbol(u.second[j].first, alphabet);
                                 } else {
                                     defaultState = 0;
                                 }
                             }
                         }
 
-                        std::vector< int > currentState(16, SANKOFF_INF);
+                        std::vector< int > currentState(sankoffStateCount, SANKOFF_INF);
                         if(u.second[j].first != '-') {
-                            currentState[getCodeFromNucleotide(u.second[j].first)] = 0;
+                            currentState[getCodeFromSymbol(u.second[j].first, alphabet)] = 0;
                         } else {
                             currentState[0] = 0;
                         }
@@ -1463,11 +1758,11 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
 
                     nucSankoffForwardPass(root, stateSets);
                     if(defaultState != -1) {
-                        nucSankoffBackwardPass(root, stateSets, states, getCodeFromNucleotide(sequence[j].first), defaultState);
+                        nucSankoffBackwardPass(root, stateSets, states, getCodeFromSymbol(sequence[j].first, alphabet), defaultState);
                     } else {
-                        nucSankoffBackwardPass(root, stateSets, states, getCodeFromNucleotide(sequence[j].first));
+                        nucSankoffBackwardPass(root, stateSets, states, getCodeFromSymbol(sequence[j].first, alphabet));
                     }
-                    nucSankoffAssignMutations(root, states, mutations, getCodeFromNucleotide(sequence[j].first));
+                    nucSankoffAssignMutations(root, states, mutations, getCodeFromSymbol(sequence[j].first, alphabet));
                     // for(const auto& u: individualSequences) {
                     //     // if(u.first != "Wuhan-Hu-1,")
                     //     // if((states[u.first] == 0 && u.second[j].first != '-') || (states[u.first] != 0 && getNucleotideFromCode(states[u.first]) != u.second[j].first)) {
@@ -1494,7 +1789,7 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
                     //         current = current->parent;
                     //     }
                     //     path.push_back(current);
-                    //     char nuc = getCodeFromNucleotide(sequence[j].first);
+                    //     char nuc = getCodeFromSymbol(sequence[j].first, alphabet);
                     //     assert(nuc != '-');
                     //     for(auto itr = path.rbegin(); itr != path.rend(); itr++) {
                     //         if(mutations.find((*itr)->identifier) != mutations.end())
@@ -1504,7 +1799,7 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
                     // }
                     for(auto mutation: mutations) {
                         nodeMutexes[mutation.first].lock();
-                        nonGapMutations[mutation.first].push_back(std::make_tuple((int)i, -1, j, -1, mutation.second.first, getCodeFromNucleotide(mutation.second.second)));
+                        nonGapMutations[mutation.first].push_back(std::make_tuple((int)i, -1, j, -1, mutation.second.first, getCodeFromSymbol(mutation.second.second, alphabet)));
                         nodeMutexes[mutation.first].unlock();
                     }
                 }
@@ -1518,7 +1813,7 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
             nodeMutexes[u.first].unlock();
             size_t currentStart = 0;
             for(size_t i = 1; i < u.second.size(); i++) {
-                if(i - currentStart == 6 || std::get<0>(u.second[i]) != std::get<0>(u.second[i-1]) || std::get<2>(u.second[i]) != std::get<2>(u.second[i-1])+1 || std::get<4>(u.second[i]) != std::get<4>(u.second[i-1])) {
+                if(i - currentStart == panmanUtils::mutationPayloadCapacity(alphabet) || std::get<0>(u.second[i]) != std::get<0>(u.second[i-1]) || std::get<2>(u.second[i]) != std::get<2>(u.second[i-1])+1 || std::get<4>(u.second[i]) != std::get<4>(u.second[i-1])) {
                     nodeMutexes[u.first].lock();
                     allNodes[u.first]->nucMutation.emplace_back(u.second, currentStart, i);
                     nodeMutexes[u.first].unlock();
@@ -1537,7 +1832,7 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
             nodeMutexes[u.first].unlock();
             size_t currentStart = 0;
             for(size_t i = 1; i < u.second.size(); i++) {
-                if(i - currentStart == 6 || std::get<0>(u.second[i]) != std::get<0>(u.second[i-1]) || std::get<2>(u.second[i]) != std::get<2>(u.second[i-1]) || std::get<3>(u.second[i]) != std::get<3>(u.second[i-1])+1 || std::get<4>(u.second[i]) != std::get<4>(u.second[i-1])) {
+                if(i - currentStart == panmanUtils::mutationPayloadCapacity(alphabet) || std::get<0>(u.second[i]) != std::get<0>(u.second[i-1]) || std::get<2>(u.second[i]) != std::get<2>(u.second[i-1]) || std::get<3>(u.second[i]) != std::get<3>(u.second[i-1])+1 || std::get<4>(u.second[i]) != std::get<4>(u.second[i-1])) {
                     nodeMutexes[u.first].lock();
                     allNodes[u.first]->nucMutation.emplace_back(u.second, currentStart, i);
                     nodeMutexes[u.first].unlock();
@@ -1604,7 +1899,6 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
         }
 
 
-        std::cout << lineLength << std::endl;
 	    std::set< size_t > emptyPositions;
         std::mutex m;
         auto safe_insert = [&](int x) {
@@ -1616,37 +1910,40 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
             consensusSeq = sequenceIdsToSequences[reference];
         } else {
             consensusSeq.resize(lineLength);
-            tbb::atomic<int> countEmpty;
-            countEmpty = 0;
-	    tbb::parallel_for((size_t)0, lineLength, [&](size_t i) {
-            //int countEmpty=0;
-            //for(size_t i = 0; i < lineLength; i++) {
-		        std::cout << i << "\n";
-                bool nonGapFound = false;
-                for(auto u: sequenceIdsToSequences) {
-                    if(u.second[i] != '-') {
-                        consensusSeq[i] = u.second[i];
-                        nonGapFound = true;
-                        break;
-                    }
-                }
-                if(!nonGapFound) {
-                    countEmpty.fetch_and_add(1);
-                    safe_insert(i);
-		    //emptyPositions.insert(i);
-                }
-            //}
-            });
-            for(auto& u: sequenceIdsToSequences) {
-                std::string sequenceString;
-                for(size_t i = 0; i < u.second.length(); i++) {
-                    if(emptyPositions.find(i) == emptyPositions.end()) {
-                        sequenceString += u.second[i];
-                    }
-                }
-                u.second = sequenceString;
-            }
         }
+        std::cout << "consensusSeq: " << consensusSeq.size() << std::endl;
+        // else {
+        //     consensusSeq.resize(lineLength);
+        //     tbb::atomic<int> countEmpty;
+        //     countEmpty = 0;
+	    //     tbb::parallel_for((size_t)0, lineLength, [&](size_t i) {
+        //     //int countEmpty=0;
+        //     //for(size_t i = 0; i < lineLength; i++) {
+        //         bool nonGapFound = false;
+        //         for(auto u: sequenceIdsToSequences) {
+        //             if(u.second[i] != '-') {
+        //                 consensusSeq[i] = u.second[i];
+        //                 nonGapFound = true;
+        //                 break;
+        //             }
+        //         }
+        //         if(!nonGapFound) {
+        //             countEmpty.fetch_and_add(1);
+        //             safe_insert(i);
+		//     //emptyPositions.insert(i);
+        //         }
+        //     //}
+        //     });
+        //     for(auto& u: sequenceIdsToSequences) {
+        //         std::string sequenceString;
+        //         for(size_t i = 0; i < u.second.length(); i++) {
+        //             if(emptyPositions.find(i) == emptyPositions.end()) {
+        //                 sequenceString += u.second[i];
+        //             }
+        //         }
+        //         u.second = sequenceString;
+        //     }
+        // }
 
         tbb::concurrent_unordered_map< std::string, std::vector< std::tuple< int,int8_t,int8_t > > > nonGapMutationsMSA;
         std::unordered_map< std::string, std::mutex > nodeMutexes;
@@ -1656,16 +1953,13 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
             nodeMutexes[u.first];
         }
 
-
         for (auto i=0; i<consensusSeq.length(); i++) {
             posMutexes[i];
         }
     	int positionCount = 0;
 
-	    std::cout << consensusSeq << std::endl;
-
         tbb::parallel_for((size_t)0, consensusSeq.length(), [&](size_t i) {
-        //for(int i=0; i<consensusSeq.size(); i++) {
+        // for(int i=0; i<consensusSeq.size(); i++) {
             // Sankoff
             // std::cout << "index: "<< i << " " << consensusSeq[i] << std::endl;
             // std::unordered_map< std::string, std::vector< int > > stateSets;
@@ -1673,20 +1967,20 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
             // std::unordered_map< std::string, std::pair< panmanUtils::NucMutationType, char > > mutations;
 
             // for(const auto& u: sequenceIdsToSequences) {
-            //     std::vector< int > currentState(16, SANKOFF_INF);
+            //     std::vector< int > currentState(getCodec(alphabet).stateCount, SANKOFF_INF);
             //     if(u.second[i] != '-') {
-            //         currentState[getCodeFromNucleotide(u.second[i])] = 0;
+            //         currentState[getCodeFromSymbol(u.second[i], alphabet)] = 0;
             //     } else {
             //         currentState[0] = 0;
             //     }
             //     stateSets[u.first] = currentState;
             // }
             // nucSankoffForwardPass(root, stateSets);
-            // nucSankoffBackwardPass(root, stateSets, states, getCodeFromNucleotide(consensusSeq[i]));
-            // nucSankoffAssignMutations(root, states, mutations, getCodeFromNucleotide(consensusSeq[i]));
+            // nucSankoffBackwardPass(root, stateSets, states, getCodeFromSymbol(consensusSeq[i], alphabet));
+            // nucSankoffAssignMutations(root, states, mutations, getCodeFromSymbol(consensusSeq[i], alphabet));
             // for(auto mutation: mutations) {
             //     nodeMutexes[mutation.first].lock();
-            //     nonGapMutationsMSA[mutation.first].push_back(std::make_tuple(i, mutation.second.first, getCodeFromNucleotide(mutation.second.second)));
+            //     nonGapMutationsMSA[mutation.first].push_back(std::make_tuple(i, mutation.second.first, getCodeFromSymbol(mutation.second.second, alphabet)));
             //     nodeMutexes[mutation.first].unlock();
             // }
             // Fitch
@@ -1695,35 +1989,48 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
             std::unordered_map< std::string, std::pair< panmanUtils::NucMutationType, char > > mutations;
             for(const auto& u: sequenceIdsToSequences) {
                 if(u.second[i] != '-') {
-                    states.insert({u.first, (1 << getCodeFromNucleotide(u.second[i]))});
-                    // states[u.first] = (1 << getCodeFromNucleotide(u.second[i]));
+                    states.insert({u.first, (1 << getCodeFromSymbol(u.second[i], alphabet))});
+                    // states[u.first] = (1 << getCodeFromSymbol(u.second[i], alphabet));
                 } else {
                     states.insert({u.first, 1});
                     // states[u.first] = 1;
                 }
             }  
-            // exit(0);
-            int refState = (reference=="")?-1:1<<getCodeFromNucleotide(sequenceIdsToSequences[reference][i]);
+            int refState = (reference=="")?-1:1<<getCodeFromSymbol(sequenceIdsToSequences[reference][i], alphabet);
             nucFitchForwardPass(root, states, refState);
-            // for (const auto &a: states) std::cout << a.first.c_str() <<  ": " << a.second << std::endl;
-            // exit(0);
-            // std::cout << i << "\t" << states[root->identifier] << std::endl;
-            nucFitchBackwardPass(root, states, (1 << getCodeFromNucleotide(consensusSeq[i])));
-            nucFitchAssignMutations(root, states, mutations, (1 << getCodeFromNucleotide(consensusSeq[i])));
+            
+            /* update consensus sequence */
+            if (states[root->identifier] != 1) {
+                int codeLocal = 0, currentStateLoc = states[root->identifier];
+                while(currentStateLoc > 0) {
+                    currentStateLoc >>= 1;
+                    codeLocal++;
+                }
+                codeLocal--;
+                
+                char nuc = getSymbolFromCode(codeLocal, alphabet);
+                
+                // std::cout << "consensusSeq[i]: " << consensusSeq[i] << " " << states[root->identifier] << " " << nuc << std::endl;
+                consensusSeq[i] = nuc;
+            } else {
+                consensusSeq[i] = '-';
+            }
+            nucFitchBackwardPass(root, states, (1 << getCodeFromSymbol(consensusSeq[i], alphabet)));
+            nucFitchAssignMutations(root, states, mutations, (1 << getCodeFromSymbol(consensusSeq[i], alphabet)));
             for(auto mutation: mutations) {
                 nodeMutexes[mutation.first].lock();
-                nonGapMutationsMSA[mutation.first].push_back(std::make_tuple(i, mutation.second.first, getCodeFromNucleotide(mutation.second.second)));
+                nonGapMutationsMSA[mutation.first].push_back(std::make_tuple(i, mutation.second.first, getCodeFromSymbol(mutation.second.second, alphabet)));
                 nodeMutexes[mutation.first].unlock();
             }
             posMutexes[i].lock();
             posMutexes[i].unlock();
             
         });
-        //}
+        // }
 
         // std::cout << root->identifier << std::endl;
         // std::cout << consensusSeq << std::endl;
-        blocks.emplace_back(0, consensusSeq);
+        blocks.emplace_back(0, consensusSeq, alphabet, lineLength);
         root->blockMutation.emplace_back(0, std::make_pair(BlockMutationType::BI, false));
                                                                         // pos, start, end
 
@@ -1736,10 +2043,10 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
             nodeMutexes[u.first].unlock();
             size_t currentStart = 0;
             for(size_t i = 1; i < u.second.size(); i++) {
-                if(i - currentStart == 6 || std::get<0>(u.second[i]) != std::get<0>(u.second[i-1])+1 || std::get<1>(u.second[i]) != std::get<1>(u.second[i-1])) {
+                if(i - currentStart == panmanUtils::mutationPayloadCapacity(alphabet) || std::get<0>(u.second[i]) != std::get<0>(u.second[i-1])+1 || std::get<1>(u.second[i]) != std::get<1>(u.second[i-1])) {
                     nodeMutexes[u.first].lock();
                     // if (std::get<0>(u.second[currentStart]) == 0)
-                    //     std::cout << u.first << std::endl;
+                    // std::cout << u.first << " " << getSymbolFromCode(std::get<2>(u.second[currentStart]), alphabet) << " " << getSymbolFromCode(std::get<2>(u.second[i]), alphabet) << std::endl;
                     allNodes[u.first]->nucMutation.emplace_back(u.second, currentStart, i);
                     nodeMutexes[u.first].unlock();
                     currentStart = i;
@@ -1854,14 +2161,15 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
             newStart = std::chrono::high_resolution_clock::now();
             tbb::parallel_for((size_t)0, nextStartIndex-startIndex, [&](size_t i) {
                 // Sankoff
+                const int sankoffStateCount = static_cast<int>(getCodec(alphabet).stateCount);
                 std::unordered_map< std::string, std::vector< int > > stateSets;
                 std::unordered_map< std::string, int > states;
                 std::unordered_map< std::string, std::pair< panmanUtils::NucMutationType, char > > mutations;
 
                 for(const auto& u: sequenceIdsToSequences) {
-                    std::vector< int > currentState(16, SANKOFF_INF);
+                    std::vector< int > currentState(sankoffStateCount, SANKOFF_INF);
                     if(u.second[i] != '-') {
-                        currentState[getCodeFromNucleotide(u.second[i])] = 0;
+                        currentState[static_cast<unsigned char>(getCodeFromSymbol(u.second[i], alphabet))] = 0;
                     } else {
                         currentState[0] = 0;
                     }
@@ -1871,7 +2179,7 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
                 if (reference.length()){
                     if (sequenceIdsToSequences.find(reference) != sequenceIdsToSequences.end()) {
                         if (sequenceIdsToSequences[reference][i] != '-') {
-                            defaultState = getCodeFromNucleotide(sequenceIdsToSequences[reference][i]);
+                            defaultState = static_cast<unsigned char>(getCodeFromSymbol(sequenceIdsToSequences[reference][i], alphabet));
                         } else {
                             defaultState = 0;
                         }
@@ -1885,15 +2193,15 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
                 nucSankoffForwardPass(root, stateSets);
                 
                 if (defaultState != -1) {
-                    nucSankoffBackwardPass(root, stateSets, states, getCodeFromNucleotide(consensusSeq[startIndex + i]), defaultState);
+                    nucSankoffBackwardPass(root, stateSets, states, static_cast<unsigned char>(getCodeFromSymbol(consensusSeq[startIndex + i], alphabet)), defaultState);
                 } else {
-                    nucSankoffBackwardPass(root, stateSets, states, getCodeFromNucleotide(consensusSeq[startIndex + i]));
+                    nucSankoffBackwardPass(root, stateSets, states, static_cast<unsigned char>(getCodeFromSymbol(consensusSeq[startIndex + i], alphabet)));
                 }
 
-                nucSankoffAssignMutations(root, states, mutations, getCodeFromNucleotide(consensusSeq[startIndex + i]));
+                nucSankoffAssignMutations(root, states, mutations, static_cast<unsigned char>(getCodeFromSymbol(consensusSeq[startIndex + i], alphabet)));
                 for(auto mutation: mutations) {
                     nodeMutexes[mutation.first].lock();
-                    nonGapMutationsMSA[mutation.first].push_back(std::make_tuple(startIndex + i, mutation.second.first, getCodeFromNucleotide(mutation.second.second)));
+                    nonGapMutationsMSA[mutation.first].push_back(std::make_tuple(startIndex + i, mutation.second.first, static_cast<unsigned char>(getCodeFromSymbol(mutation.second.second, alphabet))));
                     nodeMutexes[mutation.first].unlock();
                 }
 
@@ -1916,7 +2224,7 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
             nodeMutexes[u.first].unlock();
             size_t currentStart = 0;
             for(size_t i = 1; i < u.second.size(); i++) {
-                if(i - currentStart == 6 || std::get<0>(u.second[i]) != std::get<0>(u.second[i-1])+1 || std::get<1>(u.second[i]) != std::get<1>(u.second[i-1])) {
+                if(i - currentStart == panmanUtils::mutationPayloadCapacity(alphabet) || std::get<0>(u.second[i]) != std::get<0>(u.second[i-1])+1 || std::get<1>(u.second[i]) != std::get<1>(u.second[i-1])) {
                     nodeMutexes[u.first].lock();
                     // if (std::get<0>(u.second[currentStart]) == 0)
                     //     std::cout << u.first << std::endl;
@@ -2180,22 +2488,22 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
                 std::unordered_map< std::string, std::pair< panmanUtils::NucMutationType, char > > mutations;
                 for(const auto& u: individualSequences) {
                     if(u.second[varPosition] != '-') {
-                        states.insert({u.first, (1 << getCodeFromNucleotide(u.second[varPosition]))});
+                        states.insert({u.first, (1 << getCodeFromSymbol(u.second[varPosition], alphabet))});
                     } else {
                         states.insert({u.first, 1});
                     }
                 }  
 
-                int refState = 1<<getCodeFromNucleotide(refChrSequence[varPosition]);
+                int refState = 1<<getCodeFromSymbol(refChrSequence[varPosition], alphabet);
                 nucFitchForwardPass(root, states, refState);
                 // for (const auto &a: states) std::cout << a.first.c_str() <<  ": " << a.second << std::endl;
                 // exit(0);
                 // std::cout << i << "\t" << states[root->identifier] << std::endl;
-                nucFitchBackwardPass(root, states, (1 << getCodeFromNucleotide(consensus[varPosition])));
-                nucFitchAssignMutations(root, states, mutations, (1 << getCodeFromNucleotide(consensus[varPosition])));
+                nucFitchBackwardPass(root, states, (1 << getCodeFromSymbol(consensus[varPosition], alphabet)));
+                nucFitchAssignMutations(root, states, mutations, (1 << getCodeFromSymbol(consensus[varPosition], alphabet)));
                 for(auto mutation: mutations) {
                     nodeMutexes[mutation.first].lock();
-                    nonGapMutationsMSA[mutation.first].push_back(std::make_tuple(varPosition, mutation.second.first, getCodeFromNucleotide(mutation.second.second)));
+                    nonGapMutationsMSA[mutation.first].push_back(std::make_tuple(varPosition, mutation.second.first, getCodeFromSymbol(mutation.second.second, alphabet)));
                     nodeMutexes[mutation.first].unlock();
                 }
                 posMutexes[varPosition].lock();
@@ -2219,7 +2527,7 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
                 nodeMutexes[u.first].unlock();
                 size_t currentStart = 0;
                 for(size_t j = 1; j < u.second.size(); j++) {
-                    if(j - currentStart == 6 || std::get<0>(u.second[j]) != std::get<0>(u.second[j-1])+1 || std::get<1>(u.second[j]) != std::get<1>(u.second[j-1])) {
+                    if(j - currentStart == panmanUtils::mutationPayloadCapacity(alphabet) || std::get<0>(u.second[j]) != std::get<0>(u.second[j-1])+1 || std::get<1>(u.second[j]) != std::get<1>(u.second[j-1])) {
                         nodeMutexes[u.first].lock();
                         allNodes[u.first]->nucMutation.emplace_back(u.second, currentStart, j);
                         nodeMutexes[u.first].unlock();
@@ -2239,6 +2547,21 @@ panmanUtils::Tree::Tree(std::ifstream& fin, std::ifstream& secondFin, FILE_TYPE 
         }
         
         return;
+    } else if(ftype == panmanUtils::FILE_TYPE::MAF) {
+        if(!secondFin)throw std::runtime_error("Cannot open input Newick file");
+        std::string newickString, line;
+        while(std::getline(secondFin,line))for(unsigned char c:line)
+            if(!std::isspace(c))newickString+=c;
+        if(newickString.empty() || newickString.front()!='(' || newickString.back()!=';')
+            throw std::runtime_error("MAF input requires a parenthesized Newick tree ending in ';'");
+        int depth=0;
+        for(char c:newickString) {
+            if(c=='(')++depth;
+            if(c==')' && --depth<0)throw std::runtime_error("Unbalanced Newick tree");
+        }
+        if(depth)throw std::runtime_error("Unbalanced Newick tree");
+        root = createTreeFromNewickString(newickString);
+        buildFromMAF(fin,reference);
     }
 }
 
@@ -2299,6 +2622,12 @@ std::string reconstructNewick(const panman::Tree::Reader& tree) {
 }
 
 void panmanUtils::Tree::protoMATToTree(const panman::Tree::Reader& mainTree) {
+    alphabet = (static_cast<uint16_t>(mainTree.getAlphabet()) == 1)
+               ? Alphabet::PROTEIN
+               : Alphabet::DNA;
+    std::cout << "Alphabet: " << static_cast<uint16_t>(mainTree.getAlphabet()) << std::endl;
+    setActiveAlphabet(alphabet);
+
     // Create tree
     std::string newickString = reconstructNewick(mainTree);
     root = createTreeFromNewickString(newickString);
@@ -2306,6 +2635,7 @@ void panmanUtils::Tree::protoMATToTree(const panman::Tree::Reader& mainTree) {
     // std::cout << doPreOrderLoop(root) << std::endl;
 
     std::map< std::pair<int32_t, int32_t>, std::vector< uint32_t > > blockIdToConsensusSeq;
+    std::map< int64_t, int64_t > blockIdToBlockLength;
 
     int countt = 0;
     for (auto consensusMapElement: mainTree.getConsensusSeqMap()){
@@ -2314,9 +2644,23 @@ void panmanUtils::Tree::protoMATToTree(const panman::Tree::Reader& mainTree) {
             seq.push_back(consensusSequenceToBlockIds);
         } 
 
-
         auto blockIdList = consensusMapElement.getBlockId();
         auto blockGapExistList = consensusMapElement.getBlockGapExist();
+        auto blockLength = consensusMapElement.getBlockLength();
+        if (blockLength == 0 && alphabet == Alphabet::DNA) {
+            for (auto word: seq) {
+                bool done = false;
+                for (size_t k = 0; k < panmanUtils::consensusSymbolsPerPackedWord(alphabet); ++k) {
+                    uint32_t sym = panmanUtils::packedConsensusSymbolAt(word, k, alphabet);
+                    if (sym == 0) {
+                        done = true;
+                        break;
+                    }
+                    blockLength++;
+                }
+                if (done) break;
+            }
+        }
         for (auto j=0;j<blockIdList.size();j++){
             std::pair< int32_t, int32_t > blockId;
             blockId.first = (blockIdList[j] >> 32);
@@ -2326,8 +2670,10 @@ void panmanUtils::Tree::protoMATToTree(const panman::Tree::Reader& mainTree) {
                 blockId.second = -1;
             }
             blockIdToConsensusSeq[blockId] = seq;
-            // std::cout << "\tIDs: " << blockIdList.size() << " " << blockId.first << " " << blockId.second << std::endl;
+            blockIdToBlockLength[blockId.first] = blockLength;
         }  
+
+
         countt++;
     }
 
@@ -2345,7 +2691,7 @@ void panmanUtils::Tree::protoMATToTree(const panman::Tree::Reader& mainTree) {
     // Block sequence
     // std::cout << "Assigning Blocks" << std::endl;
     for(auto u: blockIdToConsensusSeq) {
-        blocks.emplace_back(u.first.first, u.first.second, u.second);
+        blocks.emplace_back(u.first.first, u.first.second, u.second, blockIdToBlockLength[u.first.first]);
     }
 
     // Gap List
@@ -2396,6 +2742,21 @@ void panmanUtils::Tree::protoMATToTree(const panman::Tree::Reader& mainTree) {
         chrList.push_back(tempChr);
     }
 
+    /* Sequence Block Orders (v2 / non-linear sequence paths) */
+    try {
+        if (mainTree.hasSequenceBlockOrders()) {
+            for (auto sboFromTree : mainTree.getSequenceBlockOrders()) {
+                std::string seqId = sboFromTree.getSequenceId().cStr();
+                std::vector<int64_t> order;
+                for (auto bid : sboFromTree.getOrderedBlockIds()) {
+                    order.push_back(bid);
+                }
+                sequenceBlockOrders[seqId] = std::move(order);
+            }
+        }
+    } catch (const kj::Exception&) {}
+
+    readChromosomeMetadata(mainTree);
 }
 
 panmanUtils::Tree::Tree(const panman::Tree::Reader& mainTree) {
@@ -2449,6 +2810,9 @@ void panmanUtils::Tree::assignMutationsToNodes(Node* root, size_t& currentIndex,
 }
 
 void panmanUtils::Tree::protoMATToTree(const panmanOld::tree& mainTree) {
+    alphabet = Alphabet::DNA;
+    setActiveAlphabet(alphabet);
+
     // Create tree
     root = createTreeFromNewickString(mainTree.newick());
     std::map< std::pair<int32_t, int32_t>, std::vector< uint32_t > > blockIdToConsensusSeq;
@@ -2843,7 +3207,7 @@ bool panmanUtils::Tree::debugSimilarity(const std::vector< panmanUtils::NucMut >
         }
 
         for(int i = 0; i < len; i++) {
-            int newChar = (((mutation.nucs) >> (4*(5 - i))) & 0xF);
+            int newChar = static_cast<int>(packedMutationSymbolAt(mutation.nucs, i, alphabet));
 
             std::pair< int, int > newMutation = std::make_pair( newType, newChar );
             if(gapPos != -1) {
@@ -2903,7 +3267,7 @@ bool panmanUtils::Tree::debugSimilarity(const std::vector< panmanUtils::NucMut >
         }
 
         for(int i = 0; i < len; i++) {
-            int newChar = (((mutation.nucs) >> (4*(5 - i))) & 0xF);
+            int newChar = static_cast<int>(packedMutationSymbolAt(mutation.nucs, i, alphabet));
 
             std::pair< int, int > newMutation = std::make_pair( newType, newChar );
             if(gapPos != -1) {
@@ -2989,7 +3353,7 @@ std::vector< panmanUtils::NucMut > panmanUtils::Tree::consolidateNucMutations(co
         }
 
         for(int i = 0; i < len; i++) {
-            int newChar = (((mutation.nucs) >> (4*(5-i))) & 0xF);
+            int newChar = static_cast<int>(packedMutationSymbolAt(mutation.nucs, i, alphabet));
 
             std::pair< int, int > newMutation = std::make_pair( newType, newChar );
             if(gapPos != -1) {
@@ -3329,14 +3693,15 @@ void panmanUtils::Tree::extractPanMATSegment(kj::std::StdOutputStream& fout, int
     std::string consensusSequence;
     for(size_t i = 0; i < blocks[firstBlockID].consensusSeq.size(); i++) {
         bool endFlag = false;
-        for(size_t j = 0; j < 8; j++) {
-            const int nucCode = (((blocks[firstBlockID].consensusSeq[i]) >> (4*(7 - j))) & 15);
+        for(size_t j = 0; j < consensusSymbolsPerPackedWord(alphabet); j++) {
+            const int nucCode = static_cast<int>(packedConsensusSymbolAt(
+                blocks[firstBlockID].consensusSeq[i], j, alphabet));
 
             if(nucCode == 0) {
                 endFlag = true;
                 break;
             }
-            const char nucleotide = panmanUtils::getNucleotideFromCode(nucCode);
+            const char nucleotide = panmanUtils::getSymbolFromCode(nucCode, alphabet);
 
             consensusSequence += nucleotide;
         }
@@ -3352,7 +3717,7 @@ void panmanUtils::Tree::extractPanMATSegment(kj::std::StdOutputStream& fout, int
         consensusSequence = consensusSequence.substr(0, firstNucPosition + 1);
     }
 
-    newBlocks.emplace_back(0, consensusSequence);
+    newBlocks.emplace_back(0, consensusSequence, alphabet);
 
     size_t currentBlockID = 1;
     for(size_t i = firstBlockID + 1; i < lastBlockID; i++) {
@@ -3365,14 +3730,15 @@ void panmanUtils::Tree::extractPanMATSegment(kj::std::StdOutputStream& fout, int
     consensusSequence = "";
     for(size_t i = 0; i < blocks[lastBlockID].consensusSeq.size(); i++) {
         bool endFlag = false;
-        for(size_t j = 0; j < 8; j++) {
-            const int nucCode = (((blocks[lastBlockID].consensusSeq[i]) >> (4*(7 - j))) & 15);
+        for(size_t j = 0; j < consensusSymbolsPerPackedWord(alphabet); j++) {
+            const int nucCode = static_cast<int>(packedConsensusSymbolAt(
+                blocks[lastBlockID].consensusSeq[i], j, alphabet));
 
             if(nucCode == 0) {
                 endFlag = true;
                 break;
             }
-            const char nucleotide = panmanUtils::getNucleotideFromCode(nucCode);
+            const char nucleotide = panmanUtils::getSymbolFromCode(nucCode, alphabet);
 
             consensusSequence += nucleotide;
         }
@@ -3387,7 +3753,7 @@ void panmanUtils::Tree::extractPanMATSegment(kj::std::StdOutputStream& fout, int
     } else {
         consensusSequence = consensusSequence.substr(lastNucPosition);
     }
-    newBlocks.emplace_back(currentBlockID, consensusSequence);
+    newBlocks.emplace_back(currentBlockID, consensusSequence, alphabet);
 
     for(size_t i = 0; i < gaps.size(); i++) {
         if(gaps[i].primaryBlockId > firstBlockID && gaps[i].primaryBlockId < lastBlockID) {
@@ -3438,6 +3804,8 @@ void panmanUtils::Tree::extractPanMATSegment(kj::std::StdOutputStream& fout, int
 
     capnp::MallocMessageBuilder message;
     panman::Tree::Builder treeToWrite = message.initRoot<panman::Tree>();
+    treeToWrite.setAlphabet(static_cast<panman::Alphabet>(
+        (alphabet == Alphabet::PROTEIN) ? 1 : 0));
 
     capnp::List<panman::Node>::Builder nodesBuilder = treeToWrite.initNodes(allNodes.size());
     size_t nodeIndex=0;
@@ -3534,7 +3902,9 @@ void panmanUtils::Tree::getNodesPreorder(panmanUtils::Node* root, capnp::List<pa
             nm[i].setNucGapExist(false);
         }
 
-        nm[i].setMutInfo((((mutation.nucs) >> (24 - (mutation.mutInfo >> 4)*4)) << 8) + mutation.mutInfo);
+        const uint8_t len = static_cast<uint8_t>(mutation.mutInfo >> 4);
+        nm[i].setMutInfo((compactedMutationPayloadForWire(mutation.nucs, len, alphabet) << 8)
+                         + mutation.mutInfo);
         blockToMutations[std::make_pair(mutation.primaryBlockId, mutation.secondaryBlockId)].first.push_back(nm[i]);
         blockToMutations[std::make_pair(mutation.primaryBlockId, mutation.secondaryBlockId)].second = 2;
     }
@@ -3603,7 +3973,7 @@ void getNodesRootedAt(std::set<std::string>& nodeIds, panmanUtils::Node* node) {
 }
 
 // Write PanMAT to file
-void panmanUtils::Tree::writeToFile(kj::std::StdOutputStream& fout, panmanUtils::Node* node) {
+void panmanUtils::Tree::writeToFile(kj::std::StdOutputStream& fout, panmanUtils::Node* node, bool reportCompression, int compressionLevel) {
     if(node == nullptr) {
         node = root;
     }
@@ -3612,8 +3982,27 @@ void panmanUtils::Tree::writeToFile(kj::std::StdOutputStream& fout, panmanUtils:
     std::set< std::string > nodeIds;
     getNodesRootedAt(nodeIds, node);
 
+    if(node != root) {
+        Tree view = *this;
+        view.root=node;
+        for(auto it=view.allNodes.begin();it!=view.allNodes.end();) {
+            if(!nodeIds.count(it->first)) it=view.allNodes.erase(it); else ++it;
+        }
+        for(auto it=view.circularSequences.begin();it!=view.circularSequences.end();) {
+            if(!nodeIds.count(it->first)) it=view.circularSequences.erase(it);else ++it;
+        }
+        for(auto it=view.rotationIndexes.begin();it!=view.rotationIndexes.end();) {
+            if(!nodeIds.count(it->first)) it=view.rotationIndexes.erase(it);else ++it;
+        }
+        for(auto it=view.sequenceInverted.begin();it!=view.sequenceInverted.end();) {
+            if(!nodeIds.count(it->first)) it=view.sequenceInverted.erase(it);else ++it;
+        }
+        view.writeToFile(fout,nullptr,reportCompression,compressionLevel);return;
+    }
     capnp::MallocMessageBuilder message;
     panman::Tree::Builder treeToWrite = message.initRoot<panman::Tree>();
+    treeToWrite.setAlphabet(static_cast<panman::Alphabet>(
+        (alphabet == Alphabet::PROTEIN) ? 1 : 0));
 
     capnp::List<panman::Node>::Builder nodesBuilder = treeToWrite.initNodes(allNodes.size());
     size_t nodeIndex=0;
@@ -3630,7 +4019,9 @@ void panmanUtils::Tree::writeToFile(kj::std::StdOutputStream& fout, panmanUtils:
 
     std::map< std::vector< uint32_t >, std::vector< std::pair< int64_t, bool > > > consensusSeqToBlockIds;
 
+    std::unordered_map<int32_t,int64_t> serializedBlockLengths;
     for(auto block: blocks) {
+        serializedBlockLengths[block.primaryBlockId]=block.blockLength;
         int64_t blockId;
         bool blockGapExists = false;
         if(block.secondaryBlockId != -1) {
@@ -3643,14 +4034,20 @@ void panmanUtils::Tree::writeToFile(kj::std::StdOutputStream& fout, panmanUtils:
             std::make_pair(blockId, blockGapExists));
     }
 
+    int cc=0;
+    for (auto u: consensusSeqToBlockIds) {
+        std::cout << "Consensus Sequence: " << cc++ << ":\t" << u.second.size() << std::endl;
+    }
+
     ::capnp::List<panman::ConsensusSeqToBlockIds>::Builder consensusSeqMapBuilder = treeToWrite.initConsensusSeqMap(consensusSeqToBlockIds.size());
     int consensusSeqMapBuilderCount = 0;
     for(auto u: consensusSeqToBlockIds) {
         panman::ConsensusSeqToBlockIds::Builder c = consensusSeqMapBuilder[consensusSeqMapBuilderCount];
         
-        ::capnp::List<int64_t>::Builder blockIdBuilder = c.initBlockId(u.first.size());
+        c.setBlockLength(serializedBlockLengths.at(u.second.front().first>>32));
+        ::capnp::List<int64_t>::Builder blockIdBuilder = c.initBlockId(u.second.size());
         ::capnp::List<uint32_t>::Builder conSeqBuilder = c.initConsensusSeq(u.first.size());
-        ::capnp::List<bool>::Builder blockGapExistBuilder = c.initBlockGapExist(u.first.size());
+        ::capnp::List<bool>::Builder blockGapExistBuilder = c.initBlockGapExist(u.second.size());
         
         for(auto v=0; v<u.second.size(); v++) {
             blockIdBuilder.set(v,u.second[v].first);
@@ -3727,7 +4124,11 @@ void panmanUtils::Tree::writeToFile(kj::std::StdOutputStream& fout, panmanUtils:
     }
     assert(sequenceInvertedCount == sequenceInverted.size());
 
+    writeChromosomeMetadata(treeToWrite,nodeIds);
+
     // Todo:: check if write was successful
+    if(reportCompression)
+        std::cout << "Compressing and writing PanMAN (LZMA level " << compressionLevel << ")..." << std::endl;
     ::capnp::writeMessage(fout, message);
     // if (!treeToWrite.SerializeToOstream(&fout)) {
     //     std::cerr << "Failed to write to output file." << std::endl;
@@ -3805,14 +4206,15 @@ void panmanUtils::Tree::getBlockSequenceFromReference(block_t& sequence, bool& b
 
         for(size_t j = 0; j < blocks[i].consensusSeq.size(); j++) {
             bool endFlag = false;
-            for(size_t k = 0; k < 8; k++) {
-                const int nucCode = (((blocks[i].consensusSeq[j]) >> (4*(7 - k))) & 15);
+            for(size_t k = 0; k < consensusSymbolsPerPackedWord(alphabet); k++) {
+                const int nucCode = static_cast<int>(packedConsensusSymbolAt(
+                    blocks[i].consensusSeq[j], k, alphabet));
 
                 if(nucCode == 0) {
                     endFlag = true;
                     break;
                 }
-                const char nucleotide = panmanUtils::getNucleotideFromCode(nucCode);
+                const char nucleotide = panmanUtils::getSymbolFromCode(nucCode, alphabet);
 
                 if(secondaryBlockId != -1) {
                     sequence.push_back({nucleotide, {}});
@@ -3868,24 +4270,24 @@ void panmanUtils::Tree::getBlockSequenceFromReference(block_t& sequence, bool& b
                 if(type == panmanUtils::NucMutationType::NS) {
                     if(nucGapPosition != -1) {
                         for(int j = 0; j < len; j++) {
-                            newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                            newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                             sequence[nucPosition].second[nucGapPosition+j] = newVal;
                         }
                     } else {
                         for(int j = 0; j < len; j++) {
-                            newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                            newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                             sequence[nucPosition+j].first = newVal;
                         }
                     }
                 } else if(type == panmanUtils::NucMutationType::NI) {
                     if(nucGapPosition != -1) {
                         for(int j = 0; j < len; j++) {
-                            newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                            newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                             sequence[nucPosition].second[nucGapPosition+j] = newVal;
                         }
                     } else {
                         for(int j = 0; j < len; j++) {
-                            newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                            newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                             sequence[nucPosition+j].first = newVal;
                         }
                     }
@@ -3902,14 +4304,14 @@ void panmanUtils::Tree::getBlockSequenceFromReference(block_t& sequence, bool& b
                 }
             } else {
                 if(type == panmanUtils::NucMutationType::NSNPS) {
-                    newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> 20) & 0xF);
+                    newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::singleMutationSymbol((*node)->nucMutation[i].nucs, alphabet)), alphabet);
                     if(nucGapPosition != -1) {
                         sequence[nucPosition].second[nucGapPosition] = newVal;
                     } else {
                         sequence[nucPosition].first = newVal;
                     }
                 } else if(type == panmanUtils::NucMutationType::NSNPI) {
-                    newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> 20) & 0xF);
+                    newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::singleMutationSymbol((*node)->nucMutation[i].nucs, alphabet)), alphabet);
                     if(nucGapPosition != -1) {
                         sequence[nucPosition].second[nucGapPosition] = newVal;
                     } else {
@@ -4167,7 +4569,7 @@ void panmanUtils::Tree::printMutations(std::ostream& fout) {
                     if(type == panmanUtils::NucMutationType::NS) {
                         if(nucGapPosition != -1) {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 if(presentBlocks[primaryBlockId]) {
                                     // char oldVal = currentCharacter[std::make_tuple(primaryBlockId, nucPosition, nucGapPosition+j)];
                                     char oldVal = seqChar[std::make_tuple((*node)->parent->identifier,primaryBlockId, nucPosition, nucGapPosition+j)];
@@ -4182,7 +4584,7 @@ void panmanUtils::Tree::printMutations(std::ostream& fout) {
                             }
                         } else {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 if(presentBlocks[primaryBlockId]) {
                                     char oldVal = seqChar[std::make_tuple((*node)->parent->identifier,primaryBlockId, nucPosition+j, -1)];
                                     // char oldVal = currentCharacter[std::make_tuple(primaryBlockId, nucPosition + j, -1)];
@@ -4206,13 +4608,13 @@ void panmanUtils::Tree::printMutations(std::ostream& fout) {
                     } else if(type == panmanUtils::NucMutationType::NI) {
                         if(nucGapPosition != -1) {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 if(node == path.rend()-1)
                                     currentNodeMutations.push_back(std::make_pair(primaryBlockId, std::make_tuple('I', panMATCoordinateToGlobal[std::make_tuple(primaryBlockId, nucPosition, nucGapPosition + j)], '-', newVal, isGapCoordinate[std::make_tuple(primaryBlockId, nucPosition, nucGapPosition + j)])));
                             }
                         } else {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 if(node == path.rend()-1)
                                     currentNodeMutations.push_back(std::make_pair(primaryBlockId, std::make_tuple('I', panMATCoordinateToGlobal[std::make_tuple(primaryBlockId, nucPosition + j, -1)], '-', newVal, isGapCoordinate[std::make_tuple(primaryBlockId, nucPosition + j, -1)])));
 
@@ -4236,7 +4638,7 @@ void panmanUtils::Tree::printMutations(std::ostream& fout) {
                         }
                     }
                 } else if(type == panmanUtils::NucMutationType::NSNPS) {
-                    newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> 20) & 0xF);
+                    newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::singleMutationSymbol((*node)->nucMutation[i].nucs, alphabet)), alphabet);
                     if(nucGapPosition != -1) {
                         if(presentBlocks[primaryBlockId]) {
                             char oldVal = seqChar[std::make_tuple((*node)->parent->identifier,primaryBlockId, nucPosition, nucGapPosition)];
@@ -4339,20 +4741,24 @@ void panmanUtils::Tree::printNodePaths(std::ostream& fout) {
     Node * currentNode = allNodes[name];
     while (true){
         for (auto &n: currentNode->nucMutation){
-            if (n.nucPosition==position){
-                std::cout << " >> " << currentNode->identifier << ": " << (getNucleotideFromCode(n.nucs&0xF)) << std::endl;
-                break;
-            } else if (position > n.nucGapPosition && position - n.nucPosition < 6) {
-                int len = (n.mutInfo>>4)&0xF;
-                if (n.nucPosition+len>position) {
-                    int itr = position - n.nucPosition;
-                    int nuc = n.nucs;
-                    while (itr>0) {
-                        nuc = nuc>>4;
-                        itr--;
-                    }
-                    std::cout << " >(" << n.nucPosition << ", " << len << ", " << (NucMutationType)(n.mutInfo&0xF) << ")" << currentNode->identifier << ": " << (getNucleotideFromCode(nuc&0xF)) << std::endl;
+            const int ty = n.mutInfo & 0x7;
+            const int len = static_cast<int>(n.mutInfo >> 4);
+            if(n.nucPosition == position) {
+                int symCode = 0;
+                if(ty >= NucMutationType::NSNPS) {
+                    symCode = static_cast<int>(singleMutationSymbol(n.nucs, alphabet));
+                } else if(len > 0) {
+                    symCode = static_cast<int>(packedMutationSymbolAt(n.nucs, 0, alphabet));
                 }
+                std::cout << " >> " << currentNode->identifier << ": " << getSymbolFromCode(symCode, alphabet) << std::endl;
+                break;
+            } else if(position > n.nucGapPosition && len > 0 && position > n.nucPosition
+                      && position < n.nucPosition + len) {
+                const int idx = position - n.nucPosition;
+                const int symCode = static_cast<int>(
+                    packedMutationSymbolAt(n.nucs, static_cast<size_t>(idx), alphabet));
+                std::cout << " >(" << n.nucPosition << ", " << len << ", " << (NucMutationType)(n.mutInfo & 0x7) << ")"
+                          << currentNode->identifier << ": " << getSymbolFromCode(symCode, alphabet) << std::endl;
             }
         }
         if (currentNode == root) break;
@@ -4583,7 +4989,7 @@ void panmanUtils::Tree::printMutationsNew(std::ostream& fout) {
                     if(type == panmanUtils::NucMutationType::NS) {
                         if(nucGapPosition != -1) {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 if(presentBlocks[primaryBlockId]) {
                                     // char oldVal = currentCharacter[std::make_tuple(primaryBlockId, nucPosition, nucGapPosition+j)];
                                     char oldVal = seqChar[std::make_tuple((*node)->parent->identifier,primaryBlockId, nucPosition, nucGapPosition+j)];
@@ -4598,7 +5004,7 @@ void panmanUtils::Tree::printMutationsNew(std::ostream& fout) {
                             }
                         } else {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 if(presentBlocks[primaryBlockId]) {
                                     char oldVal = seqChar[std::make_tuple((*node)->parent->identifier,primaryBlockId, nucPosition+j, -1)];
                                     // char oldVal = currentCharacter[std::make_tuple(primaryBlockId, nucPosition + j, -1)];
@@ -4622,13 +5028,13 @@ void panmanUtils::Tree::printMutationsNew(std::ostream& fout) {
                     } else if(type == panmanUtils::NucMutationType::NI) {
                         if(nucGapPosition != -1) {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 // if(node == path.rend()-1)
                                 currentNodeMutations.push_back(std::make_pair(primaryBlockId, std::make_tuple('I', panMATCoordinateToGlobal[std::make_tuple(primaryBlockId, nucPosition, nucGapPosition + j)], '-', newVal, isGapCoordinate[std::make_tuple(primaryBlockId, nucPosition, nucGapPosition + j)])));
                             }
                         } else {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 // if(node == path.rend()-1)
                                 currentNodeMutations.push_back(std::make_pair(primaryBlockId, std::make_tuple('I', panMATCoordinateToGlobal[std::make_tuple(primaryBlockId, nucPosition + j, -1)], '-', newVal, isGapCoordinate[std::make_tuple(primaryBlockId, nucPosition + j, -1)])));
 
@@ -4652,7 +5058,7 @@ void panmanUtils::Tree::printMutationsNew(std::ostream& fout) {
                         }
                     }
                 } else if(type == panmanUtils::NucMutationType::NSNPS) {
-                    newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> 20) & 0xF);
+                    newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::singleMutationSymbol((*node)->nucMutation[i].nucs, alphabet)), alphabet);
                     if(nucGapPosition != -1) {
                         if(presentBlocks[primaryBlockId]) {
                             char oldVal = seqChar[std::make_tuple((*node)->parent->identifier,primaryBlockId, nucPosition, nucGapPosition)];
@@ -4743,17 +5149,19 @@ struct tuple_equal {
 void getParentSequence(panmanUtils::Node *node, std::string& parent_seq, panmanUtils::Tree* T) {
     size_t primaryBlockID = 0;
     size_t secBlockID = -1;
+    const auto treeAlphabet = T->alphabet;
 
     for(size_t j = 0; j < T->blocks[primaryBlockID].consensusSeq.size(); j++) {
         bool endFlag = false;
-        for(size_t k = 0; k < 8; k++) {
-            const int nucCode = (((T->blocks[primaryBlockID].consensusSeq[j]) >> (4*(7 - k))) & 15);
+        for(size_t k = 0; k < panmanUtils::consensusSymbolsPerPackedWord(treeAlphabet); k++) {
+            const int nucCode = static_cast<int>(panmanUtils::packedConsensusSymbolAt(
+                T->blocks[primaryBlockID].consensusSeq[j], k, treeAlphabet));
 
             if(nucCode == 0) {
                 endFlag = true;
                 break;
             }
-            const char nucleotide = panmanUtils::getNucleotideFromCode(nucCode);            
+            const char nucleotide = panmanUtils::getSymbolFromCode(nucCode, treeAlphabet);
             parent_seq.push_back(nucleotide);
         }
         if(endFlag) {
@@ -4790,12 +5198,14 @@ void getParentSequence(panmanUtils::Node *node, std::string& parent_seq, panmanU
                 int len = (((*node)->nucMutation[i].mutInfo) >> 4);
                 if(type == panmanUtils::NucMutationType::NS) {
                     for(int j = 0; j < len; j++) {
-                        newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                        newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt(
+                            (*node)->nucMutation[i].nucs, j, treeAlphabet)), treeAlphabet);
                         parent_seq[nucPosition+j] = newVal;
                     }
                 } else if(type == panmanUtils::NucMutationType::NI) {
                     for(int j = 0; j < len; j++) {
-                        newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                        newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt(
+                            (*node)->nucMutation[i].nucs, j, treeAlphabet)), treeAlphabet);
                         parent_seq[nucPosition+j] = newVal;
                     }
                 } else if(type == panmanUtils::NucMutationType::ND) {
@@ -4868,8 +5278,8 @@ void printMutationsNewHelper(panmanUtils::Tree* T, panmanUtils::Node* node, std:
             //     foutHelp += "g" + nucType;
             // }
             globalCoord = nucPosition+j;
-            char newVal = panmanUtils::getNucleotideFromCode(((node->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
-            if (newVal != 'N') {
+            char newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt(node->nucMutation[i].nucs, j, T->alphabet)), T->alphabet);
+            if (newVal != panmanUtils::getCodec(T->alphabet).unknownChar) {
                 foutHelp += nucType;
                 foutHelp += parent_seq[globalCoord];
                 foutHelp += std::to_string(globalCoord) + newVal + ",";
@@ -5466,14 +5876,15 @@ void panmanUtils::Tree::getSequenceFromReference(sequence_t& sequence, blockExis
 
         for(size_t j = 0; j < blocks[i].consensusSeq.size(); j++) {
             bool endFlag = false;
-            for(size_t k = 0; k < 8; k++) {
-                const int nucCode = (((blocks[i].consensusSeq[j]) >> (4*(7 - k))) & 15);
+            for(size_t k = 0; k < consensusSymbolsPerPackedWord(alphabet); k++) {
+                const int nucCode = static_cast<int>(packedConsensusSymbolAt(
+                    blocks[i].consensusSeq[j], k, alphabet));
 
                 if(nucCode == 0) {
                     endFlag = true;
                     break;
                 }
-                const char nucleotide = panmanUtils::getNucleotideFromCode(nucCode);
+                const char nucleotide = panmanUtils::getSymbolFromCode(nucCode, alphabet);
 
                 if(secondaryBlockId != -1) {
                     std::cout << "Is it used?\n" ;
@@ -5588,12 +5999,12 @@ void panmanUtils::Tree::getSequenceFromReference(sequence_t& sequence, blockExis
                     if(secondaryBlockId != -1) {
                         if(nucGapPosition != -1) {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].second[secondaryBlockId][nucPosition].second[nucGapPosition+j] = newVal;
                             }
                         } else {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].second[secondaryBlockId][nucPosition + j].first = newVal;
                             }
 
@@ -5601,12 +6012,12 @@ void panmanUtils::Tree::getSequenceFromReference(sequence_t& sequence, blockExis
                     } else {
                         if(nucGapPosition != -1) {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].first[nucPosition].second[nucGapPosition+j] = newVal;
                             }
                         } else {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].first[nucPosition+j].first = newVal;
                             }
                         }
@@ -5615,12 +6026,12 @@ void panmanUtils::Tree::getSequenceFromReference(sequence_t& sequence, blockExis
                     if(secondaryBlockId != -1) {
                         if(nucGapPosition != -1) {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].second[secondaryBlockId][nucPosition].second[nucGapPosition+j] = newVal;
                             }
                         } else {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].second[secondaryBlockId][nucPosition + j].first = newVal;
                             }
 
@@ -5628,12 +6039,12 @@ void panmanUtils::Tree::getSequenceFromReference(sequence_t& sequence, blockExis
                     } else {
                         if(nucGapPosition != -1) {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].first[nucPosition].second[nucGapPosition+j] = newVal;
                             }
                         } else {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].first[nucPosition+j].first = newVal;
                             }
                         }
@@ -5664,7 +6075,7 @@ void panmanUtils::Tree::getSequenceFromReference(sequence_t& sequence, blockExis
                 }
             } else {
                 if(type == panmanUtils::NucMutationType::NSNPS) {
-                    newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> 20) & 0xF);
+                    newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::singleMutationSymbol((*node)->nucMutation[i].nucs, alphabet)), alphabet);
                     if(secondaryBlockId != -1) {
                         if(nucGapPosition != -1) {
                             sequence[primaryBlockId].second[secondaryBlockId][nucPosition].second[nucGapPosition] = newVal;
@@ -5679,7 +6090,7 @@ void panmanUtils::Tree::getSequenceFromReference(sequence_t& sequence, blockExis
                         }
                     }
                 } else if(type == panmanUtils::NucMutationType::NSNPI) {
-                    newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> 20) & 0xF);
+                    newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::singleMutationSymbol((*node)->nucMutation[i].nucs, alphabet)), alphabet);
                     if(secondaryBlockId != -1) {
                         if(nucGapPosition != -1) {
                             sequence[primaryBlockId].second[secondaryBlockId][nucPosition].second[nucGapPosition] = newVal;
@@ -5741,7 +6152,6 @@ void panmanUtils::Tree::getSequenceFromReference(sequence_t& sequence, blockExis
 }
 
 std::string panmanUtils::Tree::getStringFromReference(std::string reference, bool aligned,  bool incorporateInversions) {
-
     Node* referenceNode = nullptr;
 
     for(auto u: allNodes) {
@@ -5788,14 +6198,15 @@ std::string panmanUtils::Tree::getStringFromReference(std::string reference, boo
 
         for(size_t j = 0; j < blocks[i].consensusSeq.size(); j++) {
             bool endFlag = false;
-            for(size_t k = 0; k < 8; k++) {
-                const int nucCode = (((blocks[i].consensusSeq[j]) >> (4*(7 - k))) & 15);
+            for(size_t k = 0; k < consensusSymbolsPerPackedWord(alphabet); k++) {
+                const int nucCode = static_cast<int>(packedConsensusSymbolAt(
+                    blocks[i].consensusSeq[j], k, alphabet));
 
                 if(nucCode == 0) {
                     endFlag = true;
                     break;
                 }
-                const char nucleotide = panmanUtils::getNucleotideFromCode(nucCode);
+                const char nucleotide = panmanUtils::getSymbolFromCode(nucCode, alphabet);
 
                 if(secondaryBlockId != -1) {
                     sequence[primaryBlockId].second[secondaryBlockId].push_back({nucleotide, {}});
@@ -5910,12 +6321,12 @@ std::string panmanUtils::Tree::getStringFromReference(std::string reference, boo
                     if(secondaryBlockId != -1) {
                         if(nucGapPosition != -1) {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].second[secondaryBlockId][nucPosition].second[nucGapPosition+j] = newVal;
                             }
                         } else {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].second[secondaryBlockId][nucPosition + j].first = newVal;
                             }
 
@@ -5923,12 +6334,12 @@ std::string panmanUtils::Tree::getStringFromReference(std::string reference, boo
                     } else {
                         if(nucGapPosition != -1) {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].first[nucPosition].second[nucGapPosition+j] = newVal;
                             }
                         } else {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].first[nucPosition+j].first = newVal;
                             }
                         }
@@ -5937,12 +6348,12 @@ std::string panmanUtils::Tree::getStringFromReference(std::string reference, boo
                     if(secondaryBlockId != -1) {
                         if(nucGapPosition != -1) {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].second[secondaryBlockId][nucPosition].second[nucGapPosition+j] = newVal;
                             }
                         } else {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].second[secondaryBlockId][nucPosition + j].first = newVal;
                             }
 
@@ -5950,12 +6361,12 @@ std::string panmanUtils::Tree::getStringFromReference(std::string reference, boo
                     } else {
                         if(nucGapPosition != -1) {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].first[nucPosition].second[nucGapPosition+j] = newVal;
                             }
                         } else {
                             for(int j = 0; j < len; j++) {
-                                newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> (4*(5-j))) & 0xF);
+                                newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::packedMutationSymbolAt((*node)->nucMutation[i].nucs, j, alphabet)), alphabet);
                                 sequence[primaryBlockId].first[nucPosition+j].first = newVal;
                             }
                         }
@@ -5986,7 +6397,7 @@ std::string panmanUtils::Tree::getStringFromReference(std::string reference, boo
                 }
             } else {
                 if(type == panmanUtils::NucMutationType::NSNPS) {
-                    newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> 20) & 0xF);
+                    newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::singleMutationSymbol((*node)->nucMutation[i].nucs, alphabet)), alphabet);
                     if(secondaryBlockId != -1) {
                         if(nucGapPosition != -1) {
                             sequence[primaryBlockId].second[secondaryBlockId][nucPosition].second[nucGapPosition] = newVal;
@@ -6001,7 +6412,7 @@ std::string panmanUtils::Tree::getStringFromReference(std::string reference, boo
                         }
                     }
                 } else if(type == panmanUtils::NucMutationType::NSNPI) {
-                    newVal = panmanUtils::getNucleotideFromCode((((*node)->nucMutation[i].nucs) >> 20) & 0xF);
+                    newVal = panmanUtils::getSymbolFromCode(static_cast<int>(panmanUtils::singleMutationSymbol((*node)->nucMutation[i].nucs, alphabet)), alphabet);
                     if(secondaryBlockId != -1) {
                         if(nucGapPosition != -1) {
                             sequence[primaryBlockId].second[secondaryBlockId][nucPosition].second[nucGapPosition] = newVal;
@@ -6631,6 +7042,7 @@ panmanUtils::Tree::Tree(Node* newRoot, const std::vector< Block >& b,
                         std::unordered_map< std::string, int >& ri,
                         std::unordered_map< std::string, bool >& si,
                         const BlockGapList& bgl) {
+    alphabet = getActiveAlphabet();
 
     std::set< std::string > nodeIds;
     getNodesRootedAt(nodeIds, newRoot);
@@ -6762,6 +7174,11 @@ std::pair< panmanUtils::Tree, panmanUtils::Tree > panmanUtils::Tree::splitByComp
     // Creating a whole new tree out of the child
     Tree childTree(newRoot, blocks, gaps, circularSequences, rotationIndexes, sequenceInverted,
                    blockGaps);
+    childTree.alphabet = alphabet;
+    childTree.chrList = chrList;
+    childTree.sequenceBlockOrders = sequenceBlockOrders;
+    childTree.chromosomeRanges = chromosomeRanges;
+    childTree.homologyGroups = homologyGroups;
 
     // Removing child tree's nodes from current tree
     std::queue< Node* > q;
@@ -7362,257 +7779,192 @@ bool checkCorrectness(const std::unordered_map<std::string, panmanUtils::Node*> 
     
 }
 
+namespace {
 
+struct PendingComplexMutation {
+    char mutationType;
+    size_t childTreeIndex;
+    std::string childSequenceId;
+    struct ParentSpec {
+        size_t treeIndex;
+        std::string sequenceId;
+        size_t startPoint;
+        size_t endPoint;
+    };
+    std::vector<ParentSpec> parents;
+};
+
+bool parseComplexMutationTokens(const std::vector<std::string>& tokens, PendingComplexMutation& parsed) {
+    // v1 text format (2 parents): type t1 s1 t2 s2 sp1 ep1 sp2 ep2 tChild sChild  (11 tokens)
+    // v2 text format (N parents):   type [tree seq start end]* tChild sChild       (7+ tokens)
+    if(tokens.size() < 7 || ((tokens.size() - 3) % 4) != 0) {
+        return false;
+    }
+
+    parsed.mutationType = tokens[0][0];
+    parsed.childTreeIndex = std::stoull(tokens[tokens.size() - 2]);
+    parsed.childSequenceId = tokens[tokens.size() - 1];
+    parsed.parents.clear();
+
+    const size_t numParents = (tokens.size() - 3) / 4;
+    for(size_t i = 0; i < numParents; i++) {
+        const size_t base = 1 + i * 4;
+        PendingComplexMutation::ParentSpec parent;
+        parent.treeIndex = std::stoull(tokens[base]);
+        parent.sequenceId = tokens[base + 1];
+        parent.startPoint = std::stoull(tokens[base + 2]);
+        parent.endPoint = std::stoull(tokens[base + 3]);
+        parsed.parents.push_back(parent);
+    }
+    return true;
+}
+
+void applyComplexMutation(std::vector< panmanUtils::Tree >& trees,
+                          std::vector< panmanUtils::ComplexMutation >& complexMutations,
+                          PendingComplexMutation& pending) {
+    size_t childTreeIndex = pending.childTreeIndex;
+    const std::string& childSequenceId = pending.childSequenceId;
+
+    for(const auto& parent: pending.parents) {
+        if(trees[parent.treeIndex].allNodes.find(parent.sequenceId) == trees[parent.treeIndex].allNodes.end()) {
+            return;
+        }
+    }
+    if(trees[childTreeIndex].allNodes.find(childSequenceId) == trees[childTreeIndex].allNodes.end()) {
+        return;
+    }
+
+    bool splitOccurred = false;
+    std::set<size_t> parentTreeIndices;
+    for(const auto& parent: pending.parents) {
+        parentTreeIndices.insert(parent.treeIndex);
+    }
+
+    if(parentTreeIndices.count(childTreeIndex) > 0) {
+        std::pair< panmanUtils::Tree, panmanUtils::Tree > parentAndChild =
+            trees[childTreeIndex].splitByComplexMutations(childSequenceId);
+        splitOccurred = true;
+        trees[childTreeIndex] = parentAndChild.first;
+        trees.push_back(parentAndChild.second);
+        childTreeIndex = trees.size() - 1;
+    } else if(!trees[childTreeIndex].allNodes[childSequenceId]->isComMutHead) {
+        std::pair< panmanUtils::Tree, panmanUtils::Tree > parentAndChild =
+            trees[childTreeIndex].splitByComplexMutations(childSequenceId);
+        splitOccurred = true;
+        trees[childTreeIndex] = parentAndChild.first;
+        trees.push_back(parentAndChild.second);
+        childTreeIndex = trees.size() - 1;
+    } else if(trees[childTreeIndex].allNodes[childSequenceId]->isComMutHead) {
+        return;
+    } else {
+        return;
+    }
+
+    std::vector< panmanUtils::ParentContribution > parentContribs;
+    for(const auto& parent: pending.parents) {
+        sequence_t sequence;
+        blockExists_t blockExists;
+        blockStrand_t blockStrand;
+        trees[parent.treeIndex].getSequenceFromReference(sequence, blockExists, blockStrand,
+                                                         parent.sequenceId, true);
+
+        int64_t circularOffset = 0;
+        if(trees[parent.treeIndex].circularSequences.find(parent.sequenceId) !=
+           trees[parent.treeIndex].circularSequences.end()) {
+            circularOffset = trees[parent.treeIndex].circularSequences[parent.sequenceId];
+        }
+
+        std::tuple< int,int,int,int > startCoords =
+            trees[parent.treeIndex].globalCoordinateToBlockCoordinate(
+                parent.startPoint, sequence, blockExists, blockStrand, circularOffset);
+        std::tuple< int,int,int,int > endCoords =
+            trees[parent.treeIndex].globalCoordinateToBlockCoordinate(
+                parent.endPoint, sequence, blockExists, blockStrand, circularOffset);
+
+        parentContribs.emplace_back(parent.treeIndex, parent.sequenceId, startCoords, endCoords);
+    }
+
+    if(!splitOccurred) {
+        trees[childTreeIndex].reroot(childSequenceId);
+    }
+
+    complexMutations.emplace_back(pending.mutationType, childTreeIndex, childSequenceId,
+                                  std::move(parentContribs));
+}
+
+} // namespace
 
 panmanUtils::TreeGroup::TreeGroup(std::vector< Tree* >& tg, std::ifstream& mutationFile) {
-    // std::cout << "I am here" << std::endl;
     for (auto& t: tg) {
         trees.push_back(*t);
     }
 
-    // std::cout << doPreOrderLoop(trees[0].root) << std::endl;
-    // std::cout << trees[0].allNodes.size() << std::endl;
-
-    // Predetermine tree ids
-    std::vector<char> mutationType_;
-    std::vector<size_t> treeIndex1_;
-    std::vector<size_t> treeIndex2_;
-    std::vector<size_t> treeIndex3_;
-    std::vector<std::string> sequenceId1_;
-    std::vector<std::string> sequenceId2_;
-    std::vector<std::string> sequenceId3_;
-    std::vector<size_t> startPoint1_;
-    std::vector<size_t> endPoint1_;
-    std::vector<size_t> startPoint2_;
-    std::vector<size_t> endPoint2_;
-
-    int cMutCount = 0;
+    std::vector<PendingComplexMutation> pendingMutations;
     int treeCount = 0;
-    unordered_map< std::string, std::pair<std::string,size_t>> treeIndexMap;
     std::string line;
 
-    // set root at head
     tg[0]->root->isComMutHead = true;
     tg[0]->root->treeIndex = treeCount;
-    int input_cmplx_count = 0;
+
     while(getline(mutationFile, line, '\n')) {
         std::vector< std::string > tokens;
         stringSplit(line, '\t', tokens);
-        
-        std::cout << input_cmplx_count++ << std::endl;
+
+        PendingComplexMutation pending;
         try {
-            mutationType_.push_back(tokens[0][0]);
-            treeIndex1_.push_back(std::stoi(tokens[1]));
-            sequenceId1_.push_back(tokens[2]);
-            treeIndex2_.push_back(std::stoi(tokens[3]));
-            sequenceId2_.push_back(tokens[4]);
-            startPoint1_.push_back(std::stoi(tokens[5]));
-            endPoint1_.push_back(std::stoi(tokens[6]));
-            startPoint2_.push_back(std::stoi(tokens[7]));
-            endPoint2_.push_back(std::stoi(tokens[8]));
-            treeIndex3_.push_back(std::stoi(tokens[9]));
-            sequenceId3_.push_back(tokens[10]);
-        } catch (const std::invalid_argument& e) {
-            std::cerr << "Invalid argument: " << e.what() << " in line: " << line << std::endl;
-            exit; // Skip this line and continue with the next one
-        } catch (const std::out_of_range& e) {
-            std::cerr << "Out of range: " << e.what() << " in line: " << line << std::endl;
-            exit; // Skip this line and continue with the next one
+            if(!parseComplexMutationTokens(tokens, pending)) {
+                std::cerr << "Invalid complex mutation line: " << line << std::endl;
+                continue;
+            }
+        } catch (const std::exception& e) {
+            std::cerr << "Error parsing complex mutation line: " << e.what() << " in line: " << line << std::endl;
+            continue;
         }
-        std::cout << mutationType_[cMutCount] << " " << treeIndex1_[cMutCount] << " " << sequenceId1_[cMutCount] << " " << treeIndex2_[cMutCount] << " " << sequenceId2_[cMutCount] << " " << startPoint1_[cMutCount] << " " << endPoint1_[cMutCount] << " " << startPoint2_[cMutCount] << " " << endPoint2_[cMutCount] << " " << treeIndex3_[cMutCount] << " " << sequenceId3_[cMutCount] << std::endl;
 
         bool correct = true;
-        if (tg[0]->allNodes.find(sequenceId1_[treeCount]) == tg[0]->allNodes.end())
-            correct = false;
-        if (tg[0]->allNodes.find(sequenceId2_[treeCount]) == tg[0]->allNodes.end())
-            correct = false;
-        if (tg[0]->allNodes.find(sequenceId3_[treeCount]) == tg[0]->allNodes.end())
-            correct = false;
-        std::cout << correct << std::endl;
-        // if sequenceId_1 is child of seqeuenceId_3, then the mutation is not correct
-        if (treeIndex1_[cMutCount] == treeIndex3_[cMutCount]) {
-            std::cout << treeIndex1_[cMutCount] << " " << treeIndex3_[cMutCount] << std::endl;
-            bool correct1 = checkCorrectness(trees[treeIndex1_[cMutCount]].allNodes , sequenceId1_[cMutCount], sequenceId3_[cMutCount]);
-            if (!correct1) correct = correct1;
-            std::cout << correct << std::endl; 
+        for(const auto& parent: pending.parents) {
+            if(tg[0]->allNodes.find(parent.sequenceId) == tg[0]->allNodes.end()) {
+                correct = false;
+                break;
+            }
         }
-        if (treeIndex2_[cMutCount] == treeIndex3_[cMutCount]) {
-            std::cout << treeIndex2_[cMutCount] << " " << treeIndex3_[cMutCount] << std::endl;
-            bool correct2 = checkCorrectness(trees[treeIndex2_[cMutCount]].allNodes , sequenceId2_[cMutCount], sequenceId3_[cMutCount]);
-            if (!correct2) correct = correct2;
-            std::cout << correct << std::endl;
+        if(tg[0]->allNodes.find(pending.childSequenceId) == tg[0]->allNodes.end()) {
+            correct = false;
         }
 
-        
+        for(const auto& parent: pending.parents) {
+            if(parent.treeIndex == pending.childTreeIndex &&
+               !checkCorrectness(trees[parent.treeIndex].allNodes, parent.sequenceId,
+                                 pending.childSequenceId)) {
+                correct = false;
+            }
+        }
 
-        if (!correct) {
-            mutationType_.pop_back();
-            treeIndex1_.pop_back();
-            sequenceId1_.pop_back();
-            treeIndex2_.pop_back();
-            sequenceId2_.pop_back();
-            startPoint1_.pop_back();
-            endPoint1_.pop_back();
-            startPoint2_.pop_back();
-            endPoint2_.pop_back();
-            treeIndex3_.pop_back();
-            sequenceId3_.pop_back();
+        if(!correct) {
             continue;
         }
 
-        std::cout << "Correct" << std::endl;
-        cMutCount++;
         treeCount++;
-        tg[0]->allNodes[tokens[10]]->isComMutHead = true;
-        tg[0]->allNodes[tokens[10]]->treeIndex = treeCount;
-        if (treeCount >=2){
-            std::pair<std::string, int> treeIDNodeID1 = newTreeIDNodeID(tg[0]->allNodes[sequenceId1_[treeCount-1]]);
-            std::cout << treeIDNodeID1.second <<std::endl;
-            treeIndex1_[treeCount-1] = treeIDNodeID1.second;
+        tg[0]->allNodes[pending.childSequenceId]->isComMutHead = true;
+        tg[0]->allNodes[pending.childSequenceId]->treeIndex = treeCount;
 
-            std::pair<std::string, int> treeIDNodeID2 = newTreeIDNodeID(tg[0]->allNodes[sequenceId2_[treeCount-1]]);
-            std::cout << treeIDNodeID2.second <<std::endl;
-            treeIndex2_[treeCount-1] = treeIDNodeID2.second;
-
-            std::pair<std::string, int> treeIDNodeID3 = newTreeIDNodeID(tg[0]->allNodes[sequenceId3_[treeCount-1]]);
-            std::cout << treeIDNodeID3.second <<std::endl;
-            treeIndex3_[treeCount-1] = treeIDNodeID3.second;
+        if(treeCount >= 2) {
+            for(auto& parent: pending.parents) {
+                std::pair<std::string, int> treeIDNodeID =
+                    newTreeIDNodeID(tg[0]->allNodes[parent.sequenceId]);
+                parent.treeIndex = treeIDNodeID.second;
+            }
+            std::pair<std::string, int> treeIDNodeID =
+                newTreeIDNodeID(tg[0]->allNodes[pending.childSequenceId]);
+            pending.childTreeIndex = treeIDNodeID.second;
         }
-        std::cout << mutationType_[cMutCount-1] << " " << treeIndex1_[cMutCount-1] << " " << sequenceId1_[cMutCount-1] << " " << treeIndex2_[cMutCount-1] << " " << sequenceId2_[cMutCount-1] << " " << startPoint1_[cMutCount-1] << " " << endPoint1_[cMutCount-1] << " " << startPoint2_[cMutCount-1] << " " << endPoint2_[cMutCount-1] << " " << treeIndex3_[cMutCount-1] << " " << sequenceId3_[cMutCount-1] << std::endl;
+
+        pendingMutations.push_back(std::move(pending));
     }
 
-
-    // mutation file format: mutation type (H or R), tree_1 index, sequence_1 name, tree_2 index, sequence_2 name, start_point_1, end_point_1, start_point_2, end_point_2, tree_3 index (child tree), sequence_3 (child sequence) name
-    // std::string line;
-    // while(getline(mutationFile, line, '\n')) {
-    //     std::vector< std::string > tokens;
-    //     stringSplit(line, '\t', tokens);
-    //     // for (auto a: tokens) {
-    //     //     std::cout << a << std::endl;
-    //     // }
-    //     char mutationType = tokens[0][0];
-    //     size_t treeIndex1 = std::stoll(tokens[1]);
-    //     std::string sequenceId1 = tokens[2];
-    //     size_t treeIndex2 = std::stoll(tokens[3]);
-    //     std::string sequenceId2 = tokens[4];
-    //     size_t startPoint1 = std::stoll(tokens[5]);
-    //     size_t endPoint1 = std::stoll(tokens[6]);
-    //     size_t startPoint2 = std::stoll(tokens[7]);
-    //     size_t endPoint2 = std::stoll(tokens[8]);
-    //     size_t treeIndex3 = std::stoll(tokens[9]);
-    //     std::string sequenceId3 = tokens[10];
-    //     bool splitOccurred = false;
-
-    //     std::cout << sequenceId1 << ", " << sequenceId2 << ": " << sequenceId3 << std::endl;
-
-    for (int i = 0; i < cMutCount; i++) {
-        std::cout << i << std::endl;
-        char mutationType = mutationType_[i];
-        size_t treeIndex1 = treeIndex1_[i];
-        std::string sequenceId1 = sequenceId1_[i];
-        size_t treeIndex2 = treeIndex2_[i];
-        std::string sequenceId2 = sequenceId2_[i];
-        size_t startPoint1 = startPoint1_[i];
-        size_t endPoint1 = endPoint1_[i];
-        size_t startPoint2 = startPoint2_[i];
-        size_t endPoint2 = endPoint2_[i];
-        size_t treeIndex3 = treeIndex3_[i];
-        std::string sequenceId3 = sequenceId3_[i];
-        bool splitOccurred = false; 
-        std::cout << mutationType_[i] << " " << treeIndex1_[i] << " " << sequenceId1_[i] << " " << treeIndex2_[i] << " " << sequenceId2_[i] << " " << startPoint1_[i] << " " << endPoint1_[i] << " " << startPoint2_[i] << " " << endPoint2_[i] << " " << treeIndex3_[i] << " " << sequenceId3_[i] << std::endl;
-
-        
-
-        if(treeIndex3 == treeIndex1 && treeIndex3 == treeIndex2) {
-            // If all three sequences are from the same tree, split this tree
-            if (trees[treeIndex1].allNodes.find(sequenceId1) == trees[treeIndex1].allNodes.end())
-                continue;
-            if (trees[treeIndex1].allNodes.find(sequenceId2) == trees[treeIndex1].allNodes.end())
-                continue;
-            if (trees[treeIndex1].allNodes.find(sequenceId3) == trees[treeIndex1].allNodes.end())
-                continue;
-            std::pair< panmanUtils::Tree, panmanUtils::Tree > parentAndChild = trees[treeIndex1].splitByComplexMutations(sequenceId3);
-            splitOccurred = true;
-            trees[treeIndex1] = parentAndChild.first;
-            trees.push_back(parentAndChild.second);
-            treeIndex3 = trees.size()-1;
-        } else if(treeIndex3 == treeIndex1) {
-            // If child belongs to one parent's tree, split this tree
-            if (trees[treeIndex1].allNodes.find(sequenceId1) == trees[treeIndex1].allNodes.end())
-                continue;
-            if (trees[treeIndex1].allNodes.find(sequenceId3) == trees[treeIndex1].allNodes.end())
-                continue;
-            std::pair< panmanUtils::Tree, panmanUtils::Tree > parentAndChild = trees[treeIndex1].splitByComplexMutations(sequenceId3);
-            splitOccurred = true;
-            trees[treeIndex1] = parentAndChild.first;
-            trees.push_back(parentAndChild.second);
-            treeIndex3 = trees.size()-1;
-        } else if(treeIndex3 == treeIndex2) {
-            // If child belongs to one parent's tree, split this tree
-            if (trees[treeIndex2].allNodes.find(sequenceId2) == trees[treeIndex2].allNodes.end())
-                continue;
-            if (trees[treeIndex2].allNodes.find(sequenceId3) == trees[treeIndex2].allNodes.end())
-                continue;
-            std::pair< panmanUtils::Tree, panmanUtils::Tree > parentAndChild = trees[treeIndex2].splitByComplexMutations(sequenceId3);
-            splitOccurred = true;
-            trees[treeIndex2] = parentAndChild.first;
-            trees.push_back(parentAndChild.second);
-            treeIndex3 = trees.size()-1;
-        } else if (!trees[treeIndex3].allNodes[sequenceId3]->isComMutHead) {
-            // If child is not a head
-            std::cout << "Not expected\n" << std::endl;
-            std::pair< panmanUtils::Tree, panmanUtils::Tree > parentAndChild = trees[treeIndex3].splitByComplexMutations(sequenceId3);
-            splitOccurred = true;
-            trees[treeIndex3] = parentAndChild.first;
-            trees.push_back(parentAndChild.second);
-            treeIndex3 = trees.size()-1;
-        } else if (trees[treeIndex3].allNodes[sequenceId3]->isComMutHead) {
-            // If child is a head
-            std::cout << "expected\n" << std::endl;
-            continue;
-        } else {
-            continue;
-        }
-
-        // for (auto a: trees){
-        //     std::cout << a.allNodes.size() << std::endl;
-        // }
-
-        // for (auto a: trees[1].allNodes){
-        //     std::cout << a.first << std::endl;
-        // }
-
-        sequence_t sequence1, sequence2;
-        blockExists_t blockExists1, blockExists2;
-        blockStrand_t blockStrand1, blockStrand2;
-        trees[treeIndex1].getSequenceFromReference(sequence1, blockExists1, blockStrand1, sequenceId1, true);
-        trees[treeIndex2].getSequenceFromReference(sequence2, blockExists2, blockStrand2, sequenceId2, true);
-
-        int64_t co1 = 0, co2 = 0;
-        if(trees[treeIndex1].circularSequences.find(sequenceId1) != trees[treeIndex1].circularSequences.end()) {
-            co1 = trees[treeIndex1].circularSequences[sequenceId1];
-        }
-        if(trees[treeIndex2].circularSequences.find(sequenceId2) != trees[treeIndex2].circularSequences.end()) {
-            co2 = trees[treeIndex2].circularSequences[sequenceId2];
-        }
-
-        if(!splitOccurred) {
-            trees[treeIndex3].reroot(sequenceId3);
-        }
-
-        std::tuple< int,int,int,int > t_start1 = trees[treeIndex1].globalCoordinateToBlockCoordinate(startPoint1, sequence1, blockExists1, blockStrand1, co1);
-        std::tuple< int,int,int,int > t_end1 = trees[treeIndex1].globalCoordinateToBlockCoordinate(endPoint1, sequence1, blockExists1, blockStrand1, co1);
-        std::tuple< int,int,int,int > t_start2 = trees[treeIndex2].globalCoordinateToBlockCoordinate(startPoint2, sequence2, blockExists2, blockStrand2, co2);
-        std::tuple< int,int,int,int > t_end2 = trees[treeIndex2].globalCoordinateToBlockCoordinate(endPoint2, sequence2, blockExists2, blockStrand2, co2);
-
-        complexMutations.emplace_back(mutationType, treeIndex1, treeIndex2, treeIndex3, sequenceId1, sequenceId2, sequenceId3, t_start1, t_end1, t_start2, t_end2);
+    for(auto& pending: pendingMutations) {
+        applyComplexMutation(trees, complexMutations, pending);
     }
-
-    // std::cout << doPreOrderLoop(trees[0].root) << std::endl;
-
-    // std::cout << doPreOrderLoop(trees[1].root) << std::endl;
-
-    // exit(0);
 }
 
 
@@ -7632,72 +7984,19 @@ panmanUtils::TreeGroup::TreeGroup(std::vector< std::ifstream >& treeFiles, std::
         trees.emplace_back(inputStream);
     }
 
-    // mutation file format: mutation type (H or R), tree_1 index, sequence_1 name, tree_2 index, sequence_2 name, start_point_1, end_point_1, start_point_2, end_point_2, tree_3 index (child tree), sequence_3 (child sequence) name
+    // mutation file format: mutation type (H or R), [parent: tree seq start end]*, child tree, child seq
     std::string line;
     while(getline(mutationFile, line, '\n')) {
         std::vector< std::string > tokens;
         stringSplit(line, ' ', tokens);
-        char mutationType = tokens[0][0];
-        size_t treeIndex1 = std::stoll(tokens[1]);
-        std::string sequenceId1 = tokens[2];
-        size_t treeIndex2 = std::stoll(tokens[3]);
-        std::string sequenceId2 = tokens[4];
-        size_t startPoint1 = std::stoll(tokens[5]);
-        size_t endPoint1 = std::stoll(tokens[6]);
-        size_t startPoint2 = std::stoll(tokens[7]);
-        size_t endPoint2 = std::stoll(tokens[8]);
-        size_t treeIndex3 = std::stoll(tokens[9]);
-        std::string sequenceId3 = tokens[10];
-        bool splitOccurred = false;
 
-        if(treeIndex3 == treeIndex1 && treeIndex3 == treeIndex2) {
-            // If all three sequences are from the same tree, split this tree
-            // std::cout << "Performing Split" << std::endl;
-            std::pair< panmanUtils::Tree, panmanUtils::Tree > parentAndChild = trees[treeIndex1].splitByComplexMutations(sequenceId3);
-            splitOccurred = true;
-            trees[treeIndex1] = parentAndChild.first;
-            trees.push_back(parentAndChild.second);
-            treeIndex3 = trees.size()-1;
-        } else if(treeIndex3 == treeIndex1) {
-            // If child belongs to one parent's tree, split this tree
-            std::pair< panmanUtils::Tree, panmanUtils::Tree > parentAndChild = trees[treeIndex1].splitByComplexMutations(sequenceId3);
-            splitOccurred = true;
-            trees[treeIndex1] = parentAndChild.first;
-            trees.push_back(parentAndChild.second);
-            treeIndex3 = trees.size()-1;
-        } else if(treeIndex3 == treeIndex2) {
-            // If child belongs to one parent's tree, split this tree
-            std::pair< panmanUtils::Tree, panmanUtils::Tree > parentAndChild = trees[treeIndex1].splitByComplexMutations(sequenceId3);
-            splitOccurred = true;
-            trees[treeIndex2] = parentAndChild.first;
-            trees.push_back(parentAndChild.second);
-            treeIndex3 = trees.size()-1;
+        PendingComplexMutation pending;
+        if(!parseComplexMutationTokens(tokens, pending)) {
+            std::cerr << "Invalid complex mutation line: " << line << std::endl;
+            continue;
         }
 
-        sequence_t sequence1, sequence2;
-        blockExists_t blockExists1, blockExists2;
-        blockStrand_t blockStrand1, blockStrand2;
-        trees[treeIndex1].getSequenceFromReference(sequence1, blockExists1, blockStrand1, sequenceId1, true);
-        trees[treeIndex2].getSequenceFromReference(sequence2, blockExists2, blockStrand2, sequenceId2, true);
-
-        int64_t co1 = 0, co2 = 0;
-        if(trees[treeIndex1].circularSequences.find(sequenceId1) != trees[treeIndex1].circularSequences.end()) {
-            co1 = trees[treeIndex1].circularSequences[sequenceId1];
-        }
-        if(trees[treeIndex2].circularSequences.find(sequenceId2) != trees[treeIndex2].circularSequences.end()) {
-            co2 = trees[treeIndex2].circularSequences[sequenceId2];
-        }
-
-        if(!splitOccurred) {
-            trees[treeIndex3].reroot(sequenceId3);
-        }
-
-        std::tuple< int,int,int,int > t_start1 = trees[treeIndex1].globalCoordinateToBlockCoordinate(startPoint1, sequence1, blockExists1, blockStrand1, co1);
-        std::tuple< int,int,int,int > t_end1 = trees[treeIndex1].globalCoordinateToBlockCoordinate(endPoint1, sequence1, blockExists1, blockStrand1, co1);
-        std::tuple< int,int,int,int > t_start2 = trees[treeIndex2].globalCoordinateToBlockCoordinate(startPoint2, sequence2, blockExists2, blockStrand2, co2);
-        std::tuple< int,int,int,int > t_end2 = trees[treeIndex2].globalCoordinateToBlockCoordinate(endPoint2, sequence2, blockExists2, blockStrand2, co2);
-
-        complexMutations.emplace_back(mutationType, treeIndex1, treeIndex2, treeIndex3, sequenceId1, sequenceId2, sequenceId3, t_start1, t_end1, t_start2, t_end2);
+        applyComplexMutation(trees, complexMutations, pending);
     }
 }
 
@@ -7705,22 +8004,38 @@ panmanUtils::TreeGroup::TreeGroup(std::istream& fin, bool isOld) {
     if (!isOld) {
         kj::std::StdInputStream kjInputStream(fin);
         
-	capnp::ReaderOptions readerOptions;
+	    capnp::ReaderOptions readerOptions;
         readerOptions.traversalLimitInWords = std::numeric_limits<uint64_t>::max();
         readerOptions.nestingLimit = 1024;
-	capnp::InputStreamMessageReader messageReader(kjInputStream, readerOptions);
+	    capnp::InputStreamMessageReader messageReader(kjInputStream, readerOptions);
 
     	panman::TreeGroup::Reader TG = messageReader.getRoot<panman::TreeGroup>();
 
         int count=0;
         for (auto treeFromTG: TG.getTrees()){
-            // std::cout << "Tree " << count++ << ".." << std::endl;
             trees.emplace_back(treeFromTG);
         }
         count=0;
         for (auto compMutFromTG: TG.getComplexMutations()){
-            // std::cout << "Complex Mutation " << count++ << ".." << std::endl;
             complexMutations.emplace_back(compMutFromTG);
+        }
+
+        if (TG.hasNetworkEdges()) {
+            try {
+                for (auto ne : TG.getNetworkEdges()) {
+                    SerializedNetworkEdge edge;
+                    edge.parentNodeId = ne.getParentNodeId();
+                    edge.childNodeId  = ne.getChildNodeId();
+                    if (ne.hasActiveBlockIds()) {
+                        for (auto bid : ne.getActiveBlockIds()) {
+                            edge.activeBlockIds.push_back(bid);
+                        }
+                    }
+                    networkEdges.push_back(std::move(edge));
+                }
+            } catch (const kj::Exception&) {
+                // Old file without networkEdges - ignore
+            }
         }
     } else {
         panmanOld::treeGroup TG;
@@ -7743,7 +8058,7 @@ void panmanUtils::TreeGroup::printFASTA(std::ofstream& fout, bool rootSeq ) {
 }
 
 
-void panmanUtils::TreeGroup::writeToFile(kj::std::StdOutputStream& fout) {
+void panmanUtils::TreeGroup::writeToFile(kj::std::StdOutputStream& fout, bool reportCompression, int compressionLevel) {
     capnp::MallocMessageBuilder message;
     panman::TreeGroup::Builder treeGroupToWrite = message.initRoot<panman::TreeGroup>();
 
@@ -7754,6 +8069,8 @@ void panmanUtils::TreeGroup::writeToFile(kj::std::StdOutputStream& fout) {
     for(auto& tree: trees) {
         std::cout << "Tree Count:" << treesCount << "..." << std::endl;
         panman::Tree::Builder treeToWrite = treestoWriteBuilder[treesCount++];
+        treeToWrite.setAlphabet(static_cast<panman::Alphabet>(
+            (tree.alphabet == Alphabet::PROTEIN) ? 1 : 0));
         Node* node = tree.root;
 
         capnp::List<panman::Node>::Builder nodesBuilder = treeToWrite.initNodes(tree.allNodes.size()+1);
@@ -7771,6 +8088,7 @@ void panmanUtils::TreeGroup::writeToFile(kj::std::StdOutputStream& fout) {
         }
         std::map< std::vector< uint32_t >, std::vector< std::pair< int64_t, bool > > >
         consensusSeqToBlockIds;
+        std::map< int64_t, int64_t > blockIdToBlockLength;
 
         for(auto block: tree.blocks) {
             int64_t blockId;
@@ -7783,6 +8101,7 @@ void panmanUtils::TreeGroup::writeToFile(kj::std::StdOutputStream& fout) {
             }
             consensusSeqToBlockIds[block.consensusSeq].push_back(
                 std::make_pair(blockId, blockGapExists));
+            blockIdToBlockLength[block.primaryBlockId] = block.blockLength;
         }
 
 
@@ -7791,7 +8110,7 @@ void panmanUtils::TreeGroup::writeToFile(kj::std::StdOutputStream& fout) {
         for(auto u: consensusSeqToBlockIds) {
             panman::ConsensusSeqToBlockIds::Builder c = consensusSeqMapBuilder[consensusSeqMapBuilderCount];
             // std::cout << "Printing consensusblockIds " << consensusSeqMapBuilderCount << std::endl;
-            
+            c.setBlockLength(blockIdToBlockLength[u.second[0].first >> 32]);
             ::capnp::List<uint32_t>::Builder conSeqBuilder = c.initConsensusSeq(u.first.size());
             ::capnp::List<int64_t>::Builder blockIdBuilder = c.initBlockId(u.second.size());
             ::capnp::List<bool>::Builder blockGapExistBuilder = c.initBlockGapExist(u.second.size());
@@ -7860,40 +8179,9 @@ void panmanUtils::TreeGroup::writeToFile(kj::std::StdOutputStream& fout) {
         }
         assert(sequenceInvertedCount == tree.sequenceInverted.size());
 
-        /* write chr information */
-        int chrListSize = tree.chrList.size();
-        int backComp=0;
-        if (chrListSize == 0) {
-            std::cerr << "Warning: No chromosome information found for this tree\n" 
-            << "Probably older PanMANs (backward compatible)\n"
-            << "Assuming Single Chromosome for all sequences in this tree." 
-            << std::endl;
-            chrListSize = 1;
-            backComp=1;
-        }
-        ::capnp::List<panman::ChrList>::Builder chrListBuilder = treeToWrite.initChrLists(chrListSize);
-        if (backComp==1){
-            panman::ChrList::Builder cl = chrListBuilder[0];
-            cl.setChrIdx(0);
-            cl.setChrName("chr0");
-            ::capnp::List<int64_t>::Builder chrBlockIds = cl.initBlockIds(tree.blocks.size());
-            for (int j=0; j<tree.blocks.size(); j++){
-                int64_t blockId = ((int64_t)tree.blocks[j].primaryBlockId << 32);
-                chrBlockIds.set(j, blockId);
-            }
-        } else {
-            size_t chrListCount = 0;
-            for(auto u: tree.chrList) {
-                panman::ChrList::Builder cl = chrListBuilder[chrListCount++];
-                cl.setChrIdx(u.chrIdx);
-                cl.setChrName(u.chrName);
-                ::capnp::List<int64_t>::Builder chrBlockIds = cl.initBlockIds(u.blockIds.size());
-                for(size_t v = 0; v < u.blockIds.size(); v++) {
-                    chrBlockIds.set(v, u.blockIds[v]);
-                }
-            }
-            assert(chrListCount==tree.chrList.size());
-        }
+        std::set<std::string> owners;
+        for(const auto& item:tree.allNodes) owners.insert(item.first);
+        tree.writeChromosomeMetadata(treeToWrite,owners);
         
     }
 
@@ -7908,55 +8196,95 @@ void panmanUtils::TreeGroup::writeToFile(kj::std::StdOutputStream& fout) {
 
     }
 
+    if (!networkEdges.empty()) {
+        auto neBuilder = treeGroupToWrite.initNetworkEdges(networkEdges.size());
+        for (size_t i = 0; i < networkEdges.size(); i++) {
+            neBuilder[i].setParentNodeId(networkEdges[i].parentNodeId);
+            neBuilder[i].setChildNodeId(networkEdges[i].childNodeId);
+            auto abIds = neBuilder[i].initActiveBlockIds(
+                networkEdges[i].activeBlockIds.size());
+            for (size_t j = 0; j < networkEdges[i].activeBlockIds.size(); j++) {
+                abIds.set(j, networkEdges[i].activeBlockIds[j]);
+            }
+        }
+        std::cout << "Writing " << networkEdges.size()
+                  << " network edges..." << std::endl;
+    }
+
     // ToDo check if the write was successful
+    if(reportCompression)
+        std::cout << "Compressing and writing PanMAN (LZMA level " << compressionLevel << ")..." << std::endl;
     ::capnp::writeMessage(fout, message);
-    // if(!treeGroupToWrite.SerializeToOstream(&fout)) {
-    //     std::cerr << "Failed to write to output file." << std::endl;
-    // }
 }
 
 void panmanUtils::TreeGroup::printComplexMutations(std::ostream& fout) {
     for(const auto& u: complexMutations) {
-        // std::cout << "Printing Complex Mutations: " << u.mutationType  << std::endl;
-        sequence_t s1, s2;
-        blockExists_t b1, b2;
-        blockStrand_t str1, str2;
+        fout << u.mutationType;
+        for(const auto& parent: u.parents) {
+            sequence_t sequence;
+            blockExists_t blockExists;
+            blockStrand_t blockStrand;
+            int circularOffset = 0;
 
-        // Circular Offsets
-        int co1 = 0, co2 = 0;
+            trees[parent.treeIndex].getSequenceFromReference(sequence, blockExists, blockStrand,
+                                                             parent.sequenceId, true);
+            if(trees[parent.treeIndex].circularSequences.find(parent.sequenceId) !=
+               trees[parent.treeIndex].circularSequences.end()) {
+                circularOffset = trees[parent.treeIndex].circularSequences[parent.sequenceId];
+            }
 
-        trees[u.treeIndex1].getSequenceFromReference(s1, b1, str1, u.sequenceId1, true);
-        trees[u.treeIndex2].getSequenceFromReference(s2, b2, str2, u.sequenceId2, true);
-
-        if(trees[u.treeIndex1].circularSequences.find(u.sequenceId1) != trees[u.treeIndex1].circularSequences.end()) {
-            co1 = trees[u.treeIndex1].circularSequences[u.sequenceId1];
+            fout << " " << parent.treeIndex
+                 << " " << parent.sequenceId
+                 << " " << trees[parent.treeIndex].getUnalignedGlobalCoordinate(
+                        parent.primaryBlockIdStart, parent.secondaryBlockIdStart,
+                        parent.nucPositionStart, parent.nucGapPositionStart,
+                        sequence, blockExists, blockStrand, circularOffset)
+                 << " " << trees[parent.treeIndex].getUnalignedGlobalCoordinate(
+                        parent.primaryBlockIdEnd, parent.secondaryBlockIdEnd,
+                        parent.nucPositionEnd, parent.nucGapPositionEnd,
+                        sequence, blockExists, blockStrand, circularOffset);
         }
-
-        if(trees[u.treeIndex2].circularSequences.find(u.sequenceId2) != trees[u.treeIndex2].circularSequences.end()) {
-            co2 = trees[u.treeIndex2].circularSequences[u.sequenceId2];
-        }
-
-        fout << trees[u.treeIndex1].getUnalignedGlobalCoordinate(u.primaryBlockIdStart1,
-                     u.secondaryBlockIdStart1, u.nucPositionStart1, u.nucGapPositionStart1, s1, b1,
-                     str1, co1);
-
-    //     fout << u.mutationType
-    //          << " " << u.treeIndex1
-    //          << " " << u.sequenceId1
-    //          << " " << u.treeIndex2
-    //          << " " << u.sequenceId2
-    //          << " " << trees[u.treeIndex1].getUnalignedGlobalCoordinate(u.primaryBlockIdStart1,
-    //                  u.secondaryBlockIdStart1, u.nucPositionStart1, u.nucGapPositionStart1, s1, b1,
-    //                  str1, co1)
-    //          << " " << trees[u.treeIndex1].getUnalignedGlobalCoordinate(u.primaryBlockIdEnd1,
-    //                  u.secondaryBlockIdEnd1, u.nucPositionEnd1, u.nucGapPositionEnd1, s1, b1,
-    //                  str1, co1)
-    //          << " " << trees[u.treeIndex2].getUnalignedGlobalCoordinate(u.primaryBlockIdStart2,
-    //                  u.secondaryBlockIdStart2, u.nucPositionStart2, u.nucGapPositionStart2, s2, b2,
-    //                  str2, co2)
-    //          << " " << trees[u.treeIndex2].getUnalignedGlobalCoordinate(u.primaryBlockIdEnd2,
-    //                  u.secondaryBlockIdEnd2, u.nucPositionEnd2, u.nucGapPositionEnd2, s2, b2,
-    //                  str2, co2)
-    //          << " " << u.treeIndex3 << " " << u.sequenceId3 << "\n";
+        fout << " " << u.childTreeIndex << " " << u.childSequenceId << "\n";
     }
+}
+
+std::unordered_map< std::string, std::string >
+panmanUtils::TreeGroup::getActiveParentMapForBlock(
+    const panmanUtils::Tree& tree, int64_t blockId) const {
+    std::unordered_map< std::string, std::string > overrides;
+    for (const auto& ne : networkEdges) {
+        for (int64_t bid : ne.activeBlockIds) {
+            if (bid == blockId) {
+                overrides[ne.childNodeId] = ne.parentNodeId;
+                break;
+            }
+        }
+    }
+    return overrides;
+}
+
+bool panmanUtils::TreeGroup::validateActiveEdgesFormTreeForBlock(
+    const panmanUtils::Tree& tree, int64_t blockId) const {
+    auto overrides = getActiveParentMapForBlock(tree, blockId);
+    std::unordered_map< std::string, std::string > effectiveParent;
+    for (const auto& kv : tree.allNodes) {
+        const Node* n = kv.second;
+        if (n->parent) {
+            effectiveParent[n->identifier] = n->parent->identifier;
+        }
+    }
+    for (const auto& ov : overrides) {
+        effectiveParent[ov.first] = ov.second;
+    }
+    std::unordered_set< std::string > visited;
+    for (const auto& kv : effectiveParent) {
+        visited.clear();
+        std::string cur = kv.first;
+        while (effectiveParent.count(cur)) {
+            if (visited.count(cur)) return false;
+            visited.insert(cur);
+            cur = effectiveParent[cur];
+        }
+    }
+    return true;
 }

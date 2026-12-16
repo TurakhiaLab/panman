@@ -1,6 +1,11 @@
+#include "compressionPolicy.hpp"
 #include <iostream>
 #include <chrono>
 #include <filesystem>
+#include <sstream>
+#include <limits>
+#include <unordered_set>
+#include <vector>
 #include <tbb/parallel_for_each.h>
 #include <boost/program_options.hpp>
 #include <boost/iostreams/filtering_stream.hpp>
@@ -8,6 +13,10 @@
 // #include <boost/iostreams/filter/xz.hpp>
 #include <boost/iostreams/filter/lzma.hpp>
 #include <json/json.h>
+
+#include <capnp/serialize.h>
+#include <kj/io.h>
+#include <kj/std/iostream.h>
 
 #include <fstream>
 
@@ -37,18 +46,31 @@ std::string printNucMut(int32_t mutInfo){
     return s;
 }
 
-std::string printNucs(int32_t mutInfo, int32_t nucs){
+std::string printNucs(int32_t mutInfo, int32_t nucs, panmanUtils::Alphabet alphabet) {
     std::string s = " Chars: ";
-    int len = mutInfo >> 4;
-    for (int i=0; i<len; i++) {
-        s += std::to_string(nucs&0x4);
+    const int len = static_cast<int>(mutInfo >> 4);
+    const int ty = mutInfo & 0x7;
+    const uint32_t payload = static_cast<uint32_t>(nucs);
+    if(ty >= static_cast<int>(panmanUtils::NucMutationType::NSNPS)) {
+        const int code = static_cast<int>(panmanUtils::singleMutationSymbol(payload, alphabet));
+        s += panmanUtils::getSymbolFromCode(code, alphabet);
         s += " ";
-        nucs = nucs >> 4;
+    } else {
+        const size_t cap = panmanUtils::mutationPayloadCapacity(alphabet);
+        for(int i = 0; i < len && static_cast<size_t>(i) < cap; i++) {
+            const int code = static_cast<int>(panmanUtils::packedMutationSymbolAt(
+                payload, static_cast<size_t>(i), alphabet));
+            s += panmanUtils::getSymbolFromCode(code, alphabet);
+            if(i + 1 < len) {
+                s += " ";
+            }
+        }
     }
     return s;
 }
 
 void checkFunction(panmanUtils::Tree *T) {
+    panmanUtils::setActiveAlphabet(T->alphabet);
     std::cout << T->root->identifier << std::endl;
     std::ofstream o("new.fa");
     T->printFASTA(o);
@@ -74,7 +96,7 @@ void checkFunction(panmanUtils::Tree *T) {
             std::cout << "\t Position " << u.nucPosition << " Gap-position " <<
                                  u.nucGapPosition << " " <<
                                  printNucMut(u.mutInfo) << " " <<
-                                 printNucs(u.mutInfo, u.nucs) << " " << std::endl;
+                                 printNucs(u.mutInfo, u.nucs, T->alphabet) << " " << std::endl;
         }
         node = node->parent;
     }
@@ -131,13 +153,24 @@ void setupOptionDescriptions() {
     globalDesc.add_options()
     ("help,h", "Print help messages")
     ("version,V", "Print panmanUtils version")
+    ("protobuf2capnp", "Convert a legacy protobuf PanMAN to Capn Proto")
     ("input-panman,I", po::value< std::string >(), "Input PanMAN file path")
     // ("input-panmat,T", po::value< std::string >(), "Input PanMAT file path")
     ("input-pangraph,P", po::value< std::string >(), "Input PanGraph JSON file to build a PanMAN")
     ("input-gfa,G", po::value< std::string >(), "Input GFA file to build a PanMAN")
     ("input-msa,M", po::value< std::string >(), "Input MSA file (FASTA format) to build a PanMAN")
+    ("input-maf,A", po::value< std::string >(), "Input MAF; sources may be <Newick-tip>.<chromosome>")
     ("input-newick,N", po::value< std::string >(), "Input tree topology as Newick string")
+    ("protein", "Enable protein alphabet mode for sequence encoding/decoding")
     ("create-network,K",po::value< std::vector<std::string>>(), "Create PanMAN with network of trees from single or multiple PanMAN files")
+    ("network-from-treeknit", po::value< std::string >(), "Build a PanMAN network from TreeKnit output. The value is the TreeKnit directory containing chrXX_window_N_N+1 subdirectories (each with MCCs.json and resolved Newick trees). Requires --alignment-dir and --refFile.")
+    ("alignment-dir", po::value< std::string >(), "Directory of per-window MSA files named chrXX_A_B.fa, required for --network-from-treeknit")
+    ("network-from-spr", "Build a PanMAN network from consecutive SPR-related window trees. Requires --trees-dir, --msa-root, and --refFile.")
+    ("trees-dir", po::value< std::string >(), "Directory of per-window Newick files named chrXX_A_B.nwk (GRCh38 ref coords, 1-based)")
+    ("msa-root", po::value< std::string >(), "Parent of per-chromosome dirs (chrXX/full_msa/ or legacy chrXX_full_msa/)")
+    ("chroms", po::value< std::string >(), "Chromosome filter for --network-from-spr, e.g. 'chr1-4' or 'chr1,chr3,chr10'")
+    ("tar-dir", po::value< std::string >(), "Directory containing per-chromosome tar.gz archives (hprcv2.0_chrXX_full_msa.tar.gz). "
+                                              "If a chromosome dir is not found in --msa-root, it is extracted from the tar, processed, then cleaned up.")
     ("pg-tree-guided", po::bool_switch(), "With -P: use guide tree's leaf order for adding Pangraph paths to the block alignment (default hash order)")
     ("legacy-chaining", po::bool_switch(), "With -P: use legacy chaining algorithm (default new block occupancy-dependent chaining algorithm)")
 
@@ -147,6 +180,7 @@ void setupOptionDescriptions() {
     ("summary,s", "Print PanMAN summary")
     ("newick,t", "Print newick string of all trees in a PanMAN")
     ("fasta,f", "Print tip sequences (FASTA format)")
+    ("concatenate", "With --fasta, concatenate chromosomes into one record per genome")
     // ("fasta-fast", "Print tip/internal sequences (FASTA format)")
     ("fasta-aligned,m", "Print MSA of sequences for each PanMAT in a PanMAN (FASTA format)")
     ("subnet,b", "Extract subnet of given PanMAN to a new PanMAN file based on the list of nodes provided in the input-file")
@@ -157,6 +191,10 @@ void setupOptionDescriptions() {
     ("reroot,r", "Reroot a PanMAT in a PanMAN based on the input sequence id (--reference)")
     ("aa-translation,v", "Extract amino acid translations in TSV file")
     ("extended-newick,e", "Print PanMAN's network in extended-newick format")
+    ("to-trees", "Export a network-from-spr PanMAN as tskit tree-sequence text tables (nodes/edges/sites/mutations)")
+    ("layout", po::value< std::string >(), "Output layout for --to-trees: 'concatenate' (default, one tree-sequence) or 'per-chromosome' (one per chromosome)")
+    ("with-mutations", "For --to-trees: also write the (large) sites and mutations tables. Off by default; only nodes/edges/sequence_length are written.")
+    ("dedupe-blocks", "Load the PanMAN, remove duplicate block ids from each chromosome's block list, and write the corrected PanMAN (use with --output-file)")
     ("printMutations,p", "Print mutations from root to each node")
     ("acr,q", "ACR method [fitch(default), mppa]")
     ("index",po::value< bool >(0), "Generating indexes and print sequence (passed as reference) between x:y")
@@ -166,6 +204,12 @@ void setupOptionDescriptions() {
     ("toUsher", "Convert a PanMAT in PanMAN to Usher-MAT")
     // ("samples",po::value< bool >() ,"Samples in the PanMAN")
     ("chrID", po::value< std::string >(), "Chromosome ID for indexing")
+    ("chromosome", po::value<std::string>(), "Chromosome/scaffold name for FASTA extraction")
+    ("list-chromosomes", "List chromosome/scaffold names and IDs")
+    ("backend", po::value<std::string>()->default_value("auto"), "MAF inference backend: auto, cpu, cuda")
+    ("refine-passes", po::value<unsigned>()->default_value(2), "MAF refinement passes (0 disables merging)")
+    ("match-budget", po::value<size_t>()->default_value(1000000), "Maximum matching pairs per MAF path")
+    ("refine-budget", po::value<size_t>()->default_value(2000000), "Maximum graph work during refinement")
   
     ("low-mem-mode", "Perform Fitch Algrorithm in batch to save memory consumption")
     ("reference,n", po::value< std::string >(), "Identifier of reference sequence for PanMAN construction (optional), VCF extract (required), or reroot (required)")
@@ -175,7 +219,8 @@ void setupOptionDescriptions() {
     // ("tree-group", po::value< std::vector< std::string > >()->multitoken(), "File paths of PMATs to generate tree group")
     ("input-file,i", po::value< std::string >(), "Path to the input file, required for --subnet, --annotate, and --create-network")
     ("output-file,o", po::value< std::string >(), "Prefix of the output file name")
-    ("threads", po::value< std::int32_t >(), "Number of threads")
+    ("compression-level", po::value<int>(), "LZMA level 0-9; automatic: 9 below 10G stored consensus bases, otherwise 3")
+    ("threads", po::value< std::int32_t >(), "Maximum worker threads for construction and LZMA compression")
     // ("complexmutation-file", po::value< std::string >(), "File path of complex mutation file for tree group")
 
     // ("panman-in", po::value< std::string >(), "Input file path for PanMAT Group")
@@ -268,6 +313,18 @@ void setupOptionDescriptions() {
         ("output-file,o", po::value< std::string >(), "Output file name");
 }
 
+// Share the CLI worker limit with liblzma, including interactive output paths.
+// liblzma starts fewer workers when the input has fewer compression blocks.
+static uint32_t compressionThreadCount=64;
+
+static int compressionLevel(const po::variables_map& options,uint64_t bases) {
+    const bool explicitLevel=options.count("compression-level");
+    int level=explicitLevel?options["compression-level"].as<int>():panmanUtils::automaticCompressionLevel(bases);
+    std::cout<<"Compression: LZMA level "<<level<<" ("<<(explicitLevel?"override":"automatic")
+             <<"; "<<bases<<" stored consensus bases; "<<compressionThreadCount<<" compression threads)"<<std::endl;
+    return level;
+}
+
 void writePanMAN(po::variables_map &globalVm, panmanUtils::TreeGroup *TG) {
     std::cout << "Writing PanMAN" << std::endl;
     std::string fileName = globalVm["output-file"].as< std::string >();
@@ -280,14 +337,17 @@ void writePanMAN(po::variables_map &globalVm, panmanUtils::TreeGroup *TG) {
 
     // outPMATBuffer.push(boost::iostreams::gzip_compressor());
     boost::iostreams::lzma_params params;
-    params.level = 9; // Highest compression level
+    uint64_t bases=0;
+    for(const auto& tree:TG->trees)bases+=panmanUtils::storedConsensusBases(tree.blocks,tree.alphabet);
+    params.level = compressionLevel(globalVm,bases);
+    params.threads = compressionThreadCount;
     outPMATBuffer.push(boost::iostreams::lzma_compressor(params));
     outPMATBuffer.push(outputFile);
     std::ostream outstream(&outPMATBuffer);
 
     kj::std::StdOutputStream outputStream(outstream);
 
-    TG->writeToFile(outputStream);
+    TG->writeToFile(outputStream,true,params.level);
     boost::iostreams::close(outPMATBuffer);
     outputFile.close();
 
@@ -309,12 +369,13 @@ void writePanMAN(po::variables_map &globalVm, panmanUtils::Tree *T) {
 
     // outPMATBuffer.push(boost::iostreams::gzip_compressor());
     boost::iostreams::lzma_params params;
-    params.level = 9; // Highest compression level
+    params.level = compressionLevel(globalVm,panmanUtils::storedConsensusBases(T->blocks,T->alphabet));
+    params.threads = compressionThreadCount;
     outPMATBuffer.push(boost::iostreams::lzma_compressor(params));
     outPMATBuffer.push(outputFile);
     std::ostream outstream(&outPMATBuffer);
     kj::std::StdOutputStream outputStream(outstream);
-    T->writeToFile(outputStream);
+    T->writeToFile(outputStream,nullptr,true,params.level);
     boost::iostreams::close(outPMATBuffer);
     outputFile.close();
 
@@ -323,6 +384,85 @@ void writePanMAN(po::variables_map &globalVm, panmanUtils::Tree *T) {
     std::cout << "\nNetwork Write execution time: " << writeTime.count()
               << " nanoseconds\n";
 
+}
+
+// Serialized size in bytes for a Cap'n Proto sub-message.
+static inline std::size_t capnpBytes(capnp::MessageSize s) {
+    return s.wordCount * sizeof(capnp::word);
+}
+
+// Re-serializes the in-memory TreeGroup with the existing writeToFile path so
+// we can walk it as a panman::TreeGroup::Reader and ask Cap'n Proto for the
+// serialized byte size of each sub-message via Reader::totalSize().
+void reportSizes(panmanUtils::TreeGroup &TG) {
+    std::stringstream ss(std::ios::in | std::ios::out | std::ios::binary);
+    {
+        kj::std::StdOutputStream os(ss);
+        TG.writeToFile(os);
+    }
+    const std::string serialized = ss.str();
+
+    if (serialized.size() % sizeof(capnp::word) != 0) {
+        std::cerr << "reportSizes: serialized buffer is not word-aligned ("
+                  << serialized.size() << " bytes)\n";
+        return;
+    }
+
+    auto words = kj::arrayPtr(
+        reinterpret_cast<const capnp::word *>(serialized.data()),
+        serialized.size() / sizeof(capnp::word));
+
+    capnp::ReaderOptions opts;
+    opts.traversalLimitInWords = std::numeric_limits<uint64_t>::max();
+    capnp::FlatArrayMessageReader messageReader(words, opts);
+    auto root = messageReader.getRoot<panman::TreeGroup>();
+
+    std::cout << "\n=== Cap'n Proto serialized sizes ===\n";
+    std::cout << "Total file (writeMessage frame): " << serialized.size() << " bytes\n";
+    std::cout << "TreeGroup root totalSize       : " << capnpBytes(root.totalSize()) << " bytes\n";
+
+    auto trees = root.getTrees();
+    for (uint i = 0; i < trees.size(); ++i) {
+        auto tree = trees[i];
+        std::cout << "  Tree[" << i << "] total            : "
+                  << capnpBytes(tree.totalSize())/1024 << " KB\n";
+        std::cout << "    nodes (" << tree.getNodes().size() << " entries) : "
+                  << capnpBytes(tree.getNodes().totalSize())/1024 << " KB\n";
+        std::cout << "    consensusSeqMap            : "
+                  << capnpBytes(tree.getConsensusSeqMap().totalSize())/1024 << " KB\n";
+        std::cout << "    gaps                       : "
+                  << capnpBytes(tree.getGaps().totalSize())/1024 << " KB\n";
+        std::cout << "    blockGaps                  : "
+                  << capnpBytes(tree.getBlockGaps().totalSize())/1024 << " KB\n";
+        std::cout << "    chrLists                   : "
+                  << capnpBytes(tree.getChrLists().totalSize())/1024 << " KB\n";
+        if (tree.hasNewick()) {
+            try {
+                std::cout << "    newick                     : "
+                          << capnpBytes(tree.getNewick().totalSize())/1024 << " KB\n";
+            } catch (const kj::Exception&) {
+                std::cout << "    newick                     : (legacy Text format)\n";
+            }
+        }
+        std::cout << "    circularSequences          : "
+                  << capnpBytes(tree.getCircularSequences().totalSize())/1024 << " KB\n";
+        std::cout << "    rotationIndexes            : "
+                  << capnpBytes(tree.getRotationIndexes().totalSize())/1024 << " KB\n";
+        std::cout << "    sequencesInverted          : "
+                  << capnpBytes(tree.getSequencesInverted().totalSize())/1024 << " KB\n";
+
+        std::size_t mutBytes = 0, annBytes = 0;
+        for (auto node : tree.getNodes()) {
+            mutBytes += capnpBytes(node.getMutations().totalSize());
+            annBytes += capnpBytes(node.getAnnotations().totalSize());
+        }
+        std::cout << "      sum mutations across nodes  : " << mutBytes/1024 << " KB\n";
+        std::cout << "      sum annotations across nodes: " << annBytes/1024 << " KB\n";
+    }
+
+    auto cm = root.getComplexMutations();
+    std::cout << "  complexMutations (" << cm.size() << ")        : "
+              << capnpBytes(cm.totalSize()) << " bytes\n";
 }
 
 void summary(panmanUtils::TreeGroup *TG, po::variables_map &globalVm, std::ofstream &outputFile, std::streambuf * buf) {
@@ -356,6 +496,8 @@ void summary(panmanUtils::TreeGroup *TG, po::variables_map &globalVm, std::ofstr
     auto summaryEnd = std::chrono::high_resolution_clock::now();
     std::chrono::nanoseconds summaryTime = summaryEnd - summaryStart;
     std::cout << "\nSummary creation time: " << summaryTime.count() << " nanoseconds\n";
+
+    reportSizes(*TG);
 }
 
 void fasta(panmanUtils::TreeGroup *TG, po::variables_map &globalVm, std::ofstream &outputFile, std::streambuf * buf) {
@@ -383,13 +525,30 @@ void fasta(panmanUtils::TreeGroup *TG, po::variables_map &globalVm, std::ofstrea
         if (globalVm.count("chrID")) {
             std::string chrIDStr = globalVm["chrID"].as< std::string >();
             try {
-                chrID = std::stoi(chrIDStr);
-            } catch (const std::invalid_argument& e) {
+                size_t parsed = 0;
+                chrID = std::stoi(chrIDStr, &parsed);
+                if(parsed != chrIDStr.size() || chrID < -1
+                   || (chrID >= 0 && (size_t)chrID >= T->chrList.size())) {
+                    panmanUtils::printError("Chromosome ID is outside this tree's chromosome list.");
+                    exit(1);
+                }
+            } catch (const std::exception& e) {
                 panmanUtils::printError("Invalid chromosome ID provided. It should be an integer.");
                 exit(1);
             }
         }
-        T->printFASTAUltraFast(fout, false, false, {-1,-1,-1,-1}, {-1,-1,-1,-1}, false, chrID);
+        if(globalVm.count("chromosome")) {
+            if(globalVm.count("chrID"))throw std::runtime_error("Use --chrID or --chromosome, not both");
+            const auto& name=globalVm["chromosome"].as<std::string>();
+            chrID=-1;
+            for(size_t c=0;c<T->chrList.size();++c)if(T->chrList[c].chrName==name)chrID=c;
+            if(chrID<0)throw std::runtime_error("Unknown chromosome: "+name);
+        }
+        if(globalVm.count("concatenate") && (globalVm.count("chrID") || globalVm.count("chromosome")))
+            throw std::runtime_error("--concatenate cannot be combined with --chrID or --chromosome");
+        bool splitChromosomes=!T->chromosomeRanges.empty() && !globalVm.count("concatenate")
+            && !globalVm.count("chrID") && !globalVm.count("chromosome");
+        T->printFASTAUltraFast(fout, false, false, {-1,-1,-1,-1}, {-1,-1,-1,-1}, false, chrID, splitChromosomes);
 
         if(globalVm.count("output-file")) outputFile.close();
     }
@@ -618,12 +777,13 @@ void subnetwork(panmanUtils::Tree *T, po::variables_map &globalVm, std::ofstream
 
     // outPMATBuffer.push(boost::iostreams::gzip_compressor());
     boost::iostreams::lzma_params params;
-    params.level = 9; // Highest compression level
+    params.level = compressionLevel(globalVm,panmanUtils::storedConsensusBases(T->blocks,T->alphabet));
+    params.threads = compressionThreadCount;
     outPMATBuffer.push(boost::iostreams::lzma_compressor(params));
     outPMATBuffer.push(outputFiles);
     std::ostream outstream(&outPMATBuffer);
     kj::std::StdOutputStream outputStream(outstream);
-    T->writeToFile(outputStream, T->subtreeExtractParallel(nodeIds));
+    T->writeToFile(outputStream, T->subtreeExtractParallel(nodeIds),true,params.level);
     boost::iostreams::close(outPMATBuffer);
     outputFiles.close();
 
@@ -685,13 +845,16 @@ void subnet(panmanUtils::TreeGroup *TG, po::variables_map &globalVm, std::ofstre
 
     // outPMATBuffer.push(boost::iostreams::gzip_compressor());
     boost::iostreams::lzma_params params;
-    params.level = 9; // Highest compression level
+    panmanUtils::TreeGroup* subnetwork = TG->subnetworkExtract(nodeIds);
+    uint64_t bases=0;
+    for(const auto& tree:subnetwork->trees)bases+=panmanUtils::storedConsensusBases(tree.blocks,tree.alphabet);
+    params.level = compressionLevel(globalVm,bases);
+    params.threads = compressionThreadCount;
     outPMATBuffer.push(boost::iostreams::lzma_compressor(params));
     outPMATBuffer.push(outputFiles);
     std::ostream outstream(&outPMATBuffer);
     kj::std::StdOutputStream outputStream(outstream);
-    panmanUtils::TreeGroup* subnetwork = TG->subnetworkExtract(nodeIds);
-    subnetwork->writeToFile(outputStream);
+    subnetwork->writeToFile(outputStream,true,params.level);
 
     boost::iostreams::close(outPMATBuffer);
     outputFiles.close();
@@ -1036,7 +1199,8 @@ void createNet(po::variables_map &globalVm, std::ofstream &outputFile, std::stre
     inPMATBuffer.push(files[0]);
     std::istream inputStream(&inPMATBuffer);
     panmanUtils::TreeGroup* TG = new panmanUtils::TreeGroup(inputStream);
-    
+    for(const auto& tree:TG->trees)if(!tree.chromosomeRanges.empty())
+        throw std::runtime_error("Network construction from per-tip chromosome ranges is not yet supported");
 
     std::vector< panmanUtils::Tree* > tg;
     for (int i=0; i<TG->trees.size(); i++) {
@@ -1355,8 +1519,28 @@ void parseAndExecute(int argc, char* argv[]) {
               .positional(globalPositionArgumentDesc).allow_unregistered().run(), globalVm);
     po::notify(globalVm);
 
+    if(globalVm.count("protein")) {
+        panmanUtils::setActiveAlphabet(panmanUtils::Alphabet::PROTEIN);
+    } else {
+        panmanUtils::setActiveAlphabet(panmanUtils::Alphabet::DNA);
+    }
+
     int threads = 64;
     if (globalVm.count("threads")) threads = globalVm["threads"].as<std::int32_t>();
+    auto& buildOptions=panmanUtils::constructionOptions();
+    buildOptions.backend=globalVm["backend"].as<std::string>();
+    buildOptions.refinementPasses=globalVm["refine-passes"].as<unsigned>();
+    buildOptions.matchBudget=globalVm["match-budget"].as<size_t>();
+    buildOptions.refinementBudget=globalVm["refine-budget"].as<size_t>();
+    if(buildOptions.backend!="auto" && buildOptions.backend!="cpu" && buildOptions.backend!="cuda")
+        throw std::runtime_error("--backend must be auto, cpu, or cuda");
+    if(!buildOptions.matchBudget)throw std::runtime_error("--match-budget must be positive");
+    if(globalVm.count("compression-level")) {
+        int level=globalVm["compression-level"].as<int>();
+        if(level<0 || level>9)throw std::runtime_error("--compression-level must be between 0 and 9");
+    }
+    if(threads<1)throw std::runtime_error("--threads must be at least 1");
+    compressionThreadCount=static_cast<uint32_t>(threads);
     tbb::task_scheduler_init init(threads);
 
 
@@ -1374,6 +1558,7 @@ void parseAndExecute(int argc, char* argv[]) {
         return;
     } else if (globalVm.count("protobuf2capnp")) {
         protobuf2capnp(TG, globalVm);
+        return;
     } else if(globalVm.count("input-panmat")) {
         // Load PanMAT file directly into memory
 
@@ -1507,7 +1692,8 @@ void parseAndExecute(int argc, char* argv[]) {
         auto treeBuiltStart = std::chrono::high_resolution_clock::now();
 
         T = new panmanUtils::Tree(inputStream, newickInputStream,
-                                  panmanUtils::FILE_TYPE::PANGRAPH, referenceSequence, "", legacyChaining, pgTreeGuided);
+                                  panmanUtils::FILE_TYPE::PANGRAPH, referenceSequence, "",
+                                  panmanUtils::getActiveAlphabet(), legacyChaining, pgTreeGuided);
 
         std::vector<panmanUtils::Tree*> tg;
         tg.push_back(T);
@@ -1581,10 +1767,144 @@ void parseAndExecute(int argc, char* argv[]) {
 
         writePanMAN(globalVm, TG);
         return;
+    } else if(globalVm.count("input-maf")) {
+        // Create PanMAT from MAF and Newick files
+
+        std::string fileName = globalVm["input-maf"].as< std::string >();
+        if(!globalVm.count("input-newick")) {
+            panmanUtils::printError("File containing newick string not provided!");
+            return;
+        }
+
+        if(!globalVm.count("output-file")) {
+            panmanUtils::printError("Output file not provided!");
+            std::cout << globalDesc;
+            return;
+        }
+
+        std::string reference = "";
+        if (globalVm.count("reference")) {
+            reference = globalVm["reference"].as<std::string>();
+        }
+
+        std::string newickFileName = globalVm["input-newick"].as< std::string >();
+
+        std::cout << "Creating PanMAN from MAF and Newick" << std::endl;
+
+        std::ifstream inputStream(fileName);
+        std::ifstream newickInputStream(newickFileName);
+
+        auto treeBuiltStart = std::chrono::high_resolution_clock::now();
+
+        try {
+            T = new panmanUtils::Tree(inputStream, newickInputStream,
+                                      panmanUtils::FILE_TYPE::MAF, reference, "", panmanUtils::getActiveAlphabet());
+        } catch(const std::exception& error) {
+            std::cerr << "MAF import failed: " << error.what() << std::endl;
+            std::exit(EXIT_FAILURE);
+        }
+
+        // checkFunction(T);
+
+        std::vector<panmanUtils::Tree*> tg;
+        tg.push_back(T);
+
+        TG = new panmanUtils::TreeGroup(tg);
+
+        auto treeBuiltEnd = std::chrono::high_resolution_clock::now();
+        std::chrono::nanoseconds treeBuiltTime = treeBuiltEnd - treeBuiltStart;
+        std::cout << "Data load time: " << treeBuiltTime.count() << " nanoseconds \n";
+
+        newickInputStream.close();
+        inputStream.close();
+
+        writePanMAN(globalVm, TG);
+        return;
     } else if (globalVm.count("create-network")) {
         std::ofstream outputFile;
         std::streambuf * buf;
         createNet(globalVm, outputFile, buf);
+        return;
+    } else if (globalVm.count("network-from-treeknit")) {
+        std::string treeknitDir = globalVm["network-from-treeknit"].as< std::string >();
+
+        if (!globalVm.count("alignment-dir")) {
+            panmanUtils::printError("--alignment-dir (directory of per-window MSA files) is required for --network-from-treeknit");
+            return;
+        }
+        if (!globalVm.count("refFile")) {
+            panmanUtils::printError("--refFile (reference FASTA) is required for --network-from-treeknit");
+            return;
+        }
+        if (!globalVm.count("output-file")) {
+            panmanUtils::printError("Output file not provided!");
+            std::cout << globalDesc;
+            return;
+        }
+
+        std::string alignmentDir = globalVm["alignment-dir"].as< std::string >();
+        std::string refFile = globalVm["refFile"].as< std::string >();
+
+        auto buildStart = std::chrono::high_resolution_clock::now();
+        panmanUtils::TreeGroup* networkTG =
+            panmanUtils::buildNetworkFromTreeknit(treeknitDir, alignmentDir, refFile);
+        auto buildEnd = std::chrono::high_resolution_clock::now();
+        std::chrono::nanoseconds buildTime = buildEnd - buildStart;
+        std::cout << "Network build time: " << buildTime.count()
+                  << " nanoseconds" << std::endl;
+
+        if (networkTG == nullptr) {
+            panmanUtils::printError("Failed to build network from TreeKnit output.");
+            return;
+        }
+
+        writePanMAN(globalVm, networkTG);
+        return;
+    } else if (globalVm.count("network-from-spr")) {
+        if (!globalVm.count("trees-dir")) {
+            panmanUtils::printError("--trees-dir (directory of per-window Newick files) is required for --network-from-spr");
+            return;
+        }
+        if (!globalVm.count("msa-root")) {
+            panmanUtils::printError("--msa-root (parent of chrXX/full_msa directories) is required for --network-from-spr");
+            return;
+        }
+        if (!globalVm.count("refFile")) {
+            panmanUtils::printError("--refFile (reference FASTA) is required for --network-from-spr");
+            return;
+        }
+        if (!globalVm.count("output-file")) {
+            panmanUtils::printError("Output file not provided!");
+            std::cout << globalDesc;
+            return;
+        }
+
+        std::string treesDir = globalVm["trees-dir"].as< std::string >();
+        std::string msaRoot  = globalVm["msa-root"].as< std::string >();
+        std::string refFile  = globalVm["refFile"].as< std::string >();
+        std::string chroms;
+        if (globalVm.count("chroms")) {
+            chroms = globalVm["chroms"].as< std::string >();
+        }
+        std::string tarDirPath;
+        if (globalVm.count("tar-dir")) {
+            tarDirPath = globalVm["tar-dir"].as< std::string >();
+        }
+
+        auto buildStart = std::chrono::high_resolution_clock::now();
+        panmanUtils::TreeGroup* networkTG =
+            panmanUtils::buildNetworkFromSprDirs(treesDir, msaRoot, refFile, chroms, tarDirPath);
+        auto buildEnd = std::chrono::high_resolution_clock::now();
+        std::chrono::nanoseconds buildTime = buildEnd - buildStart;
+        std::cout << "Network build time: " << buildTime.count()
+                  << " nanoseconds" << std::endl;
+
+        if (networkTG == nullptr) {
+            panmanUtils::printError("Failed to build network from SPR tree directories.");
+            return;
+        }
+
+        writePanMAN(globalVm, networkTG);
         return;
     } else {
         panmanUtils::printError("Incorrect Format");
@@ -1597,6 +1917,16 @@ void parseAndExecute(int argc, char* argv[]) {
     std::ofstream outputFile;
     std::streambuf * buf;
 
+    if(TG && globalVm.count("list-chromosomes")) {
+        for(size_t t=0;t<TG->trees.size();++t)for(size_t c=0;c<TG->trees[t].chrList.size();++c)
+            std::cout<<t<<"\t"<<c<<"\t"<<TG->trees[t].chrList[c].chrName<<"\n";
+        return;
+    }
+    if(TG)for(const auto& tree:TG->trees)if(!tree.chromosomeRanges.empty()) {
+        for(const char* option:{"vcf","gfa","to-trees","toUsher","aa-translation","index","dedupe-blocks","create-network"})
+            if(globalVm.count(option))throw std::runtime_error(std::string("--")+option+
+                " is not yet supported for per-tip chromosome ranges; use FASTA/MAF export");
+    }
     if(globalVm.count("summary")) {
         summary(TG, globalVm, outputFile, buf);
         return;
@@ -1662,6 +1992,74 @@ void parseAndExecute(int argc, char* argv[]) {
         return;
     } else if (globalVm.count("printConsensus")) {
         printConsensus(TG, globalVm, outputFile, buf);
+    } else if (globalVm.count("dedupe-blocks")) {
+        if (TG == nullptr) {
+            panmanUtils::printError("No PanMAN loaded!");
+            return;
+        }
+        if (!globalVm.count("output-file")) {
+            panmanUtils::printError("Output file prefix not provided (use --output-file)!");
+            return;
+        }
+        int64_t totalRemoved = 0;
+        for (auto& tree : TG->trees) {
+            for (auto& chr : tree.chrList) {
+                std::unordered_set<int64_t> seen;
+                std::vector<int64_t> deduped;
+                deduped.reserve(chr.blockIds.size());
+                for (int64_t bid : chr.blockIds) {
+                    if (seen.insert(bid).second) {
+                        deduped.push_back(bid);
+                    } else {
+                        totalRemoved++;
+                    }
+                }
+                if (deduped.size() != chr.blockIds.size()) {
+                    std::cout << "  chr '" << chr.chrName << "': "
+                              << chr.blockIds.size() << " -> " << deduped.size()
+                              << " block ids (" << (chr.blockIds.size() - deduped.size())
+                              << " duplicate(s) removed)" << std::endl;
+                    chr.blockIds = std::move(deduped);
+                }
+            }
+        }
+        std::cout << "Removed " << totalRemoved
+                  << " duplicate block id(s) from chromosome block lists." << std::endl;
+        writePanMAN(globalVm, TG);
+        return;
+    } else if (globalVm.count("to-trees")) {
+        if (TG == nullptr) {
+            panmanUtils::printError("No PanMAN loaded!");
+            return;
+        }
+        if (!globalVm.count("output-file")) {
+            panmanUtils::printError("Output file prefix not provided (use --output-file)!");
+            return;
+        }
+        std::string prefix = globalVm["output-file"].as< std::string >();
+        std::string reference;
+        if (globalVm.count("reference")) {
+            reference = globalVm["reference"].as< std::string >();
+        }
+        bool perChromosome = false;
+        if (globalVm.count("layout")) {
+            std::string layout = globalVm["layout"].as< std::string >();
+            if (layout == "per-chromosome" || layout == "per-chrom") {
+                perChromosome = true;
+            } else if (layout != "concatenate" && layout != "concat") {
+                panmanUtils::printError("Unknown --layout '" + layout +
+                                        "'. Use 'concatenate' or 'per-chromosome'.");
+                return;
+            }
+        }
+        bool emitMutations = globalVm.count("with-mutations") > 0;
+        auto tsStart = std::chrono::high_resolution_clock::now();
+        panmanUtils::writeTreeSequenceTables(*TG, prefix, reference, perChromosome, emitMutations);
+        auto tsEnd = std::chrono::high_resolution_clock::now();
+        std::chrono::nanoseconds tsTime = tsEnd - tsStart;
+        std::cout << "Tree-sequence export time: " << tsTime.count()
+                  << " nanoseconds" << std::endl;
+        return;
     } else {
         char** splitCommandArray;
 
@@ -1962,5 +2360,6 @@ void debuggingCode() {
 }
 
 int main(int argc, char* argv[]) {
-    parseAndExecute(argc, argv);
+    try {parseAndExecute(argc, argv);return 0;}
+    catch(const std::exception& error) {std::cerr<<"Error: "<<error.what()<<std::endl;return 1;}
 }

@@ -8,6 +8,7 @@
 #include <tbb/task_scheduler_init.h>
 #include <boost/iostreams/filtering_stream.hpp>
 #include <boost/iostreams/filter/gzip.hpp>
+#include "alphabetCodec.hpp"
 
 #define PMAT_VERSION "2.0-beta"
 #define VCF_VERSION "4.2"
@@ -40,7 +41,8 @@ enum FILE_TYPE {
     MSA = 3,
     MSA_OPTIMIZE = 4,
     GFA_HUMAN = 5,
-    VCF_MUTICHROMO = 6
+    VCF_MUTICHROMO = 6,
+    MAF = 7
 };
 
 

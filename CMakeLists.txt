@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.10)
+cmake_minimum_required(VERSION 3.18)
 
 project(panmanUtils)
 
@@ -45,17 +45,19 @@ find_package(Boost REQUIRED COMPONENTS program_options iostreams filesystem date
 include_directories(${Boost_INCLUDE_DIRS})
 
 # JSONCPP
-include(${CMAKE_TOOLCHAIN_FILE}) # Needed if using vcpkg
+if(CMAKE_TOOLCHAIN_FILE)
+    include(${CMAKE_TOOLCHAIN_FILE})
+endif()
 find_package(jsoncpp CONFIG REQUIRED)
 
-# TBB
-# if(NOT APPLE)
-include(${TBB_DIR}/cmake/TBBBuild.cmake)
-tbb_build(TBB_ROOT ${TBB_DIR} CONFIG_DIR TBB_DIR MAKE_ARGS tbb_cpf=1)
-find_package(TBB REQUIRED tbbmalloc tbbmalloc_proxy tbb_preview)
-# else()
-# 	find_package(TBB REQUIRED)
-# endif()
+# Accept an installed classic TBB package, retaining the legacy source build.
+if(EXISTS "${TBB_DIR}/cmake/TBBBuild.cmake")
+    include(${TBB_DIR}/cmake/TBBBuild.cmake)
+    tbb_build(TBB_ROOT ${TBB_DIR} CONFIG_DIR TBB_DIR MAKE_ARGS tbb_cpf=1)
+    find_package(TBB REQUIRED tbbmalloc tbbmalloc_proxy tbb_preview)
+else()
+    find_package(TBB CONFIG REQUIRED)
+endif()
 
 # ------------------ Source Files ------------------
 file(GLOB PANMAT_SRCS
@@ -66,7 +68,29 @@ file(GLOB PANMAT_SRCS
 )
 
 # ------------------ Executable ------------------
-add_executable(panmanUtils ${PANMAT_SRCS})
+add_executable(panmanUtils ${PANMAT_SRCS} src/constructionBackend.cpp)
+target_include_directories(panmanUtils PRIVATE "${CMAKE_SOURCE_DIR}/src")
+option(PANMAN_ENABLE_CUDA "Build optional CUDA construction inference" ON)
+if(PANMAN_ENABLE_CUDA)
+    include(CheckLanguage)
+    check_language(CUDA)
+    if(CMAKE_CUDA_COMPILER)
+        enable_language(CUDA)
+        target_sources(panmanUtils PRIVATE gpu/constructionInference.cu)
+        if(NOT CMAKE_CUDA_ARCHITECTURES)
+            if(CMAKE_VERSION VERSION_LESS "3.23")
+                message(FATAL_ERROR "Set CMAKE_CUDA_ARCHITECTURES explicitly or use CMake >= 3.23 for CUDA")
+            endif()
+            set(CMAKE_CUDA_ARCHITECTURES all-major)
+        endif()
+        set_target_properties(panmanUtils PROPERTIES CUDA_STANDARD 17 CUDA_STANDARD_REQUIRED ON
+                              CUDA_ARCHITECTURES "${CMAKE_CUDA_ARCHITECTURES}")
+        target_compile_definitions(panmanUtils PRIVATE PANMAN_HAS_CUDA=1)
+        message(STATUS "Construction backend: CPU and CUDA")
+    else()
+        message(STATUS "CUDA compiler unavailable; construction auto uses CPU")
+    endif()
+endif()
 
 # CapnProto and Protobuf Codegen
 if(DEFINED CapnProto_PATH)
@@ -81,7 +105,7 @@ endif()
 target_compile_options(panmanUtils PRIVATE -DTBB_SUPPRESS_DEPRECATED_MESSAGES)
 
 # Only link Abseil on macOS
-if(APPLE)
+if(APPLE AND Protobuf_VERSION VERSION_GREATER_EQUAL "22")
     find_package(absl CONFIG REQUIRED)
     target_link_libraries(panmanUtils PRIVATE
         absl::log
@@ -93,12 +117,24 @@ endif()
 
 # ------------------ Linking ------------------
 target_link_libraries(panmanUtils PRIVATE
-    stdc++
     JsonCpp::JsonCpp
     ${Boost_LIBRARIES}
+    TBB::tbb
     ${TBB_IMPORTED_TARGETS}
     ${CAPNP_LIBRARIES}
     ${Protobuf_LIBRARIES}
 )
 
 target_include_directories(panmanUtils PUBLIC "${PROJECT_BINARY_DIR}")
+
+# File-format integration tests. CUDA parity
+# is exercised by the integration suite when a device is actually available.
+include(CTest)
+if(BUILD_TESTING)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME maf_export COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_maf_export.py" "$<TARGET_FILE:panmanUtils>")
+        add_test(NAME maf_multichrom COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_maf_multichrom.py" "$<TARGET_FILE:panmanUtils>")
+        add_test(NAME construction_compatibility COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tests/test_construction.py" "$<TARGET_FILE:panmanUtils>" --capnp "${CAPNP_EXECUTABLE}")
+    endif()
+endif()

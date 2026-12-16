@@ -31,6 +31,7 @@ struct Node
 struct ConsensusSeqToBlockIds
 {
     blockId @0: List(Int64);
+    blockLength @4: Int64;
     consensusSeq @1: List(UInt32);
     blockGapExist @2: List(Bool);
     chromosomeName @3: List(Text);
@@ -75,6 +76,31 @@ struct SequenceInverted
     inverted @1: Bool;
 }
 
+struct SequenceBlockOrder
+{
+    sequenceId @0: Text;
+    orderedBlockIds @1: List(Int64);
+}
+
+enum Alphabet {
+    dna @0;
+    protein @1;
+}
+
+# Ranges use half-open, sequential primary block IDs (not packed IDs).
+struct BlockRange {
+    start @0: UInt64;
+    end @1: UInt64;
+}
+struct SequenceChromosomeRanges {
+    sequenceId @0: Text;
+    chromosomeName @1: Text;
+    ranges @2: List(BlockRange);
+}
+struct HomologyGroup {
+    blockIds @0: List(Int64); # Existing packed block IDs, including copy instances.
+}
+
 struct Tree
 {
     newick @0: List(Text);
@@ -86,6 +112,27 @@ struct Tree
     rotationIndexes @6: List(RotationIndex);
     sequencesInverted @7: List(SequenceInverted);
     chrLists @8: List(ChrList);
+    alphabet @9: Alphabet = dna;
+    sequenceBlockOrders @10: List(SequenceBlockOrder);
+    sequenceChromosomeRanges @11: List(SequenceChromosomeRanges);
+    homologyGroups @12: List(HomologyGroup);
+}
+
+struct ParentContribution {
+    treeIndex @0: Int32;
+    sequenceId @1: Text;
+
+    blockIdStart @2: Int64;
+    blockGapExistStart @3: Bool;
+    nucPositionStart @4: Int32;
+    nucGapPositionStart @5: Int32;
+    nucGapExistStart @6: Bool;
+
+    blockIdEnd @7: Int64;
+    blockGapExistEnd @8: Bool;
+    nucPositionEnd @9: Int32;
+    nucGapPositionEnd @10: Int32;
+    nucGapExistEnd @11: Bool;
 }
 
 struct ComplexMutation {
@@ -121,10 +168,20 @@ struct ComplexMutation {
     nucGapExistEnd2 @25: Bool;
 
     sequenceId3 @26: Text;
+
+    # v2 format: variable number of parents. Absent in v1 files.
+    parents @27: List(ParentContribution);
+}
+
+struct NetworkEdge {
+    parentNodeId @0: Text;
+    childNodeId @1: Text;
+    activeBlockIds @2: List(Int64);
 }
 
 struct TreeGroup
 {
     trees @0: List(Tree);
     complexMutations @1: List(ComplexMutation);
+    networkEdges @2: List(NetworkEdge);
 }
