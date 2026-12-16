@@ -171,6 +171,8 @@ void setupOptionDescriptions() {
     ("chroms", po::value< std::string >(), "Chromosome filter for --network-from-spr, e.g. 'chr1-4' or 'chr1,chr3,chr10'")
     ("tar-dir", po::value< std::string >(), "Directory containing per-chromosome tar.gz archives (hprcv2.0_chrXX_full_msa.tar.gz). "
                                               "If a chromosome dir is not found in --msa-root, it is extracted from the tar, processed, then cleaned up.")
+    ("pg-tree-guided", po::bool_switch(), "With -P: use guide tree's leaf order for adding Pangraph paths to the block alignment (default hash order)")
+    ("legacy-chaining", po::bool_switch(), "With -P: use legacy chaining algorithm (default new block occupancy-dependent chaining algorithm)")
 
     ("test", "Only for test purposes, not for users")
 
@@ -1681,7 +1683,8 @@ void parseAndExecute(int argc, char* argv[]) {
             referenceSequence = globalVm["reference"].as< std::string >();
         }
 
-        std::cout << "Creating PanMAN from PanGraph and Newick" << std::endl;
+        bool pgTreeGuided = globalVm["pg-tree-guided"].as<bool>();
+        bool legacyChaining = globalVm["legacy-chaining"].as<bool>();
 
         std::ifstream inputStream(fileName);
         std::ifstream newickInputStream(newickFileName);
@@ -1689,7 +1692,8 @@ void parseAndExecute(int argc, char* argv[]) {
         auto treeBuiltStart = std::chrono::high_resolution_clock::now();
 
         T = new panmanUtils::Tree(inputStream, newickInputStream,
-                                  panmanUtils::FILE_TYPE::PANGRAPH, referenceSequence);
+                                  panmanUtils::FILE_TYPE::PANGRAPH, referenceSequence, "",
+                                  panmanUtils::getActiveAlphabet(), legacyChaining, pgTreeGuided);
 
         std::vector<panmanUtils::Tree*> tg;
         tg.push_back(T);
