@@ -1,0 +1,614 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+      
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="images/icon.png">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Range-based MAF construction - PanMAN</title>
+      
+    
+    
+      <link rel="stylesheet" href="assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+    <script>__md_scope=new URL(".",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="white" data-md-color-accent="white">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#range-based-maf-construction" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow md-header--lifted" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="index.html" title="PanMAN" class="md-header__button md-logo" aria-label="PanMAN" data-md-component="logo">
+      
+  <img src="images/icon.png" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            PanMAN
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Range-based MAF construction
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="default" data-md-color-primary="white" data-md-color-accent="white"  aria-label="Switch to dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Switch to dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 8a4 4 0 0 0-4 4 4 4 0 0 0 4 4 4 4 0 0 0 4-4 4 4 0 0 0-4-4m0 10a6 6 0 0 1-6-6 6 6 0 0 1 6-6 6 6 0 0 1 6 6 6 6 0 0 1-6 6m8-9.31V4h-4.69L12 .69 8.69 4H4v4.69L.69 12 4 15.31V20h4.69L12 23.31 15.31 20H20v-4.69L23.31 12z"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="" data-md-color-scheme="slate" data-md-color-primary="navy-blue" data-md-color-accent="navy-blue"  aria-label="Switch to light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Switch to light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/TurakhiaLab/panman" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    TurakhiaLab/panman
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+    
+      
+<nav class="md-tabs" aria-label="Tabs" data-md-component="tabs">
+  <div class="md-grid">
+    <ul class="md-tabs__list">
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
+      <a href="index.html" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Home
+
+      </a>
+    </li>
+  
+
+      
+    </ul>
+  </div>
+</nav>
+    
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+  
+
+
+  
+
+<nav class="md-nav md-nav--primary md-nav--lifted md-nav--integrated" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="index.html" title="PanMAN" class="md-nav__button md-logo" aria-label="PanMAN" data-md-component="logo">
+      
+  <img src="images/icon.png" alt="logo">
+
+    </a>
+    PanMAN
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/TurakhiaLab/panman" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    TurakhiaLab/panman
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="index.html" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+                
+
+
+
+  
+
+
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/TurakhiaLab/panman/edit/master/docs/construction.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+    
+      
+    
+    <a href="https://github.com/TurakhiaLab/panman/raw/master/docs/construction.md" title="View source of this page" class="md-content__button md-icon">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M17 18c.56 0 1 .44 1 1s-.44 1-1 1-1-.44-1-1 .44-1 1-1m0-3c-2.73 0-5.06 1.66-6 4 .94 2.34 3.27 4 6 4s5.06-1.66 6-4c-.94-2.34-3.27-4-6-4m0 6.5a2.5 2.5 0 0 1-2.5-2.5 2.5 2.5 0 0 1 2.5-2.5 2.5 2.5 0 0 1 2.5 2.5 2.5 2.5 0 0 1-2.5 2.5M9.27 20H6V4h7v5h5v4.07c.7.08 1.36.25 2 .49V8l-6-6H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h4.5a8.2 8.2 0 0 1-1.23-2"/></svg>
+    </a>
+  
+
+
+<h1 id="range-based-maf-construction">Range-based MAF construction</h1>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-0-1" name="__codelineno-0-1" href="#__codelineno-0-1"></a>panmanUtils<span class="w"> </span>-A<span class="w"> </span>all.maf<span class="w"> </span>-N<span class="w"> </span>tree.nwk<span class="w"> </span>-o<span class="w"> </span>all<span class="w"> </span>--backend<span class="w"> </span>auto
+<a id="__codelineno-0-2" name="__codelineno-0-2" href="#__codelineno-0-2"></a>panmanUtils<span class="w"> </span>-I<span class="w"> </span>panman/all.panman<span class="w"> </span>--list-chromosomes
+<a id="__codelineno-0-3" name="__codelineno-0-3" href="#__codelineno-0-3"></a>panmanUtils<span class="w"> </span>-I<span class="w"> </span>panman/all.panman<span class="w"> </span>--fasta<span class="w"> </span>--chromosome<span class="w"> </span>chrI<span class="w"> </span>-o<span class="w"> </span>chrI
+<a id="__codelineno-0-4" name="__codelineno-0-4" href="#__codelineno-0-4"></a>panmanUtils<span class="w"> </span>-I<span class="w"> </span>panman/all.panman<span class="w"> </span>--maf<span class="w"> </span>-o<span class="w"> </span>exported
+</code></pre></div>
+<p><code>auto</code> is the default. CPU-only builds, Macs, and machines without an available
+CUDA device use CPU inference. <code>--backend cpu</code> forces CPU. <code>--backend cuda</code>
+requires a CUDA-enabled build and an available device and fails clearly if
+unavailable. In auto mode, a CUDA inference error reports the reason and retries
+the batch on CPU. File reading, layout, refinement, and serialization use the
+CPU. Independent inference columns run through TBB on CPU or a CUDA kernel.</p>
+<h2 id="progress-logging">Progress logging</h2>
+<p>MAF construction prints phase boundaries and rate-limited progress to stderr.
+Reading reports input bytes and percentage, completed blocks, rows, and genomes.
+Later phases report chromosome paths, pseudo-root instances, refinement merges
+and work used, inference blocks/columns, and elapsed seconds. Intermediate
+updates appear at approximately five-second intervals when the current phase
+reaches a reporting point. Completion messages are always flushed immediately.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1" href="#__codelineno-1-1"></a>panmanUtils<span class="w"> </span>-A<span class="w"> </span>all.maf<span class="w"> </span>-N<span class="w"> </span>tree.nwk<span class="w"> </span>-o<span class="w"> </span>all<span class="w"> </span>--backend<span class="w"> </span>auto<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tee<span class="w"> </span>construction.log
+</code></pre></div>
+<p>A process already running uses its original executable; rerun the command after
+rebuilding to see the new logging.</p>
+<h2 id="construction-and-refinement">Construction and refinement</h2>
+<p>Each MAF alignment record defines a homology group, independently of identical
+DNA sequence or chromosome name. Source identifiers match a Newick tip exactly
+(single chromosome <code>chr0</code>), or use <code>&lt;tip&gt;.&lt;chromosome-or-scaffold&gt;</code>. The longest
+matching tip prefix is used, so tip names can contain dots. Differently named
+chromosomes/scaffolds in one alignment record are supported without filtering
+out genomes. The Newick input may span multiple lines.</p>
+<p>The importer sorts each genome's chromosome occurrences by forward genomic
+coordinate and progressively inserts those paths into a sequential pseudo-root.
+Matching block identities are chained using sparse LCS. There is no dense
+pseudo-root-length by path-length dynamic-programming matrix. For a bounded
+matching-pair count the chain is exact; repetitive identities exceeding the
+budget are omitted as anchors and represented by additional copies. No input
+occurrence is dropped by that fallback.</p>
+<p>Refinement builds ordering edges only from consecutive occurrences on each tip
+chromosome. Homologous copies can merge only if no genome would use the merged
+instance twice and neither node can reach the other in the current graph.
+Reachability and candidate work have a budget; uncertainty rejects the merge.
+Commits are sequential and checked against the current graph. A deterministic
+topological ordering chooses between a stable ordering and a continuity-biased
+ordering, accepting the latter only if it reduces tip chromosome range count.
+This improves a progressive heuristic; it does not promise a globally minimal
+pseudo-root. Block IDs and ranges are finalized before mutation inference.</p>
+<p>Defaults and controls:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-2-1" name="__codelineno-2-1" href="#__codelineno-2-1"></a>panmanUtils<span class="w"> </span>-A<span class="w"> </span>all.maf<span class="w"> </span>-N<span class="w"> </span>tree.nwk<span class="w"> </span>-o<span class="w"> </span>all<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-2-2" name="__codelineno-2-2" href="#__codelineno-2-2"></a><span class="w">  </span>--backend<span class="w"> </span>auto<span class="w"> </span>--match-budget<span class="w"> </span><span class="m">1000000</span><span class="w"> </span>--refine-passes<span class="w"> </span><span class="m">2</span><span class="w"> </span>--refine-budget<span class="w"> </span><span class="m">2000000</span>
+</code></pre></div>
+<p><code>--refine-passes 0</code> disables copy merging. <code>--refine-budget 0</code> also disables
+merging. Work budgets preserve sequence correctness but may increase duplication.
+Input rows and final blocks still consume memory proportional to the data;
+removing quadratic alignment does not make total memory constant. The legacy
+sequence reconstruction representation can also be large for whole-genome
+FASTA/MAF export. Full UCSC datasets should be measured on their intended host;
+small fixtures are not a whole-genome memory benchmark.</p>
+<h2 id="representation-and-old-files">Representation and old files</h2>
+<p>The Cap'n Proto file ID and all existing ordinals and field types are unchanged.
+Only the following fields are appended to <code>Tree</code>:</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1" href="#__codelineno-3-1"></a><span class="n">sequenceChromosomeRanges</span><span class="w"> </span><span class="nd">@11</span><span class="nc">: List(SequenceChromosomeRanges)</span>;
+<a id="__codelineno-3-2" name="__codelineno-3-2" href="#__codelineno-3-2"></a><span class="n">homologyGroups</span><span class="w"> </span><span class="nd">@12</span><span class="nc">: List(HomologyGroup)</span>;
+</code></pre></div>
+<p>Ranges are half-open intervals of sequential <strong>primary</strong> block IDs. A range can
+span blocks absent in that genome, but cannot overlap another chromosome range
+in that genome. The existing block mutations encode presence and orientation;
+new ranges do not duplicate nucleotide sequences. Copies have distinct block
+IDs and explicit homology-group membership. Consensus storage may independently
+deduplicate identical sequences; that does not assert biological homology.</p>
+<p>Legacy <code>sequenceBlockOrders</code> remains populated with each genome's concatenated
+chromosome paths. Legacy <code>chrLists</code> stores a disjoint pseudo-root catalog,
+assigning a block to its first encountered owner; it is not authoritative for
+per-tip chromosome assignment. Its names also supply the file-local numeric
+<code>--chrID</code> catalog. Use <code>--chromosome NAME</code> for stable selection across MAF
+export/re-import, which may change first-appearance order and numeric IDs.</p>
+<p>Old files without the new fields retain the old reconstruction path. Tests
+cover pre-range files, historical Text Newick encoding, and legacy protobuf
+conversion. New files remain structurally readable by the old schema and keep
+legacy whole-genome order. Unmodified old tools cannot interpret per-tip
+chromosome assignments and may drop the new metadata on rewriting. Do not use
+an old writer to edit a new range-based file.</p>
+<p>FASTA, MAF, summaries, Newick, rerooting, annotation, and subnetwork extraction
+preserve or use the new metadata. Global <code>--fasta-aligned</code> output remains an MSA
+in pseudo-root order. VCF, GFA, Usher, tree-sequence export, chromosome-sensitive
+indexing/translation, block deduplication, and network creation from these new
+files currently fail explicitly rather than applying incompatible assumptions.
+Legacy files retain their existing operations.</p>
+<p>Input MAFs need not cover whole chromosomes. All supplied alignment occurrences,
+including repetitions and overlaps, remain encoded in blocks/mutations. Original
+source positions, lengths, source spelling, alignment widths and lowercase runs
+are retained in versioned tip annotations using the existing schema. MAF export
+preserves these rows and coordinates; record/row ordering and non-sequence MAF
+lines are not retained. FASTA overlays occurrences at their original positions,
+fills uncovered intervals with unknown symbols and reports conflicting overlaps.
+Older files without these annotations retain concatenated coordinates. A genome
+with no input rows, or no rows on a requested chromosome, has an empty sequence.</p>
+<h2 id="build-and-validation">Build and validation</h2>
+<p>CUDA compilation is optional and detected by CMake. Use
+<code>-DPANMAN_ENABLE_CUDA=OFF</code> to build CPU-only. On CUDA hosts, configure an
+appropriate <code>CMAKE_CUDA_ARCHITECTURES</code> for the target GPUs. When no architecture
+is set, CMake 3.23+ builds for its <code>all-major</code> architecture set; earlier CMake
+versions require an explicit architecture for CUDA. The previous
+standalone files in <code>gpu/</code> are retained; the integrated backend is
+<code>gpu/constructionInference.cu</code>, using the same unit-cost Sankoff implementation
+as CPU inference. Both support polytomies, missing block observations, DNA and
+protein states, and deterministic lowest-state tie breaking. Batches bound the
+inference workspace instead of constructing a genome-by-block matrix.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1" href="#__codelineno-4-1"></a>cmake<span class="w"> </span>--build<span class="w"> </span>build<span class="w"> </span>--target<span class="w"> </span>panman_layout_tests
+<a id="__codelineno-4-2" name="__codelineno-4-2" href="#__codelineno-4-2"></a>ctest<span class="w"> </span>--test-dir<span class="w"> </span>build<span class="w"> </span>--output-on-failure
+<a id="__codelineno-4-3" name="__codelineno-4-3" href="#__codelineno-4-3"></a><span class="c1"># Require actual GPU execution rather than allowing an unavailable-device skip:</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4" href="#__codelineno-4-4"></a>python3<span class="w"> </span>tests/test_construction.py<span class="w"> </span>./build/panmanUtils<span class="w"> </span><span class="se">\</span>
+<a id="__codelineno-4-5" name="__codelineno-4-5" href="#__codelineno-4-5"></a><span class="w">  </span>--capnp<span class="w"> </span>./build/source-env/bin/capnp<span class="w"> </span>--require-cuda
+</code></pre></div>
+<p>Tests include randomized sparse-vs-dense LCS checks, 20,000-block sparse input,
+repeat budgets, cycle rejection, copy-preserving refinement, exact DNA/protein
+reconstruction, cross-chromosome/scaffold MAF round-trips, metadata corruption,
+reroot/subnetwork preservation, and golden old formats. CPU/auto outputs are
+compared including states and metadata. CUDA parity runs when a device exists;
+<code>--require-cuda</code> turns an unavailable backend/device into a test failure. CI
+builds CPU configurations and a CUDA development container; CUDA hardware tests
+require an NVIDIA GPU host and cannot be established by a compiler-only job.</p>
+<h2 id="fasta-output-defaults">FASTA output defaults</h2>
+<p>For files with per-tip chromosome ranges, <code>--fasta</code> writes one nonempty record
+per genome/chromosome, using unique identifiers such as <code>&gt;ce11.chrI</code> and
+<code>&gt;ce11.chrM</code>. Missing chromosomes are omitted. <code>--fasta --concatenate</code> retains
+one whole-genome record per tip. An explicit <code>--chromosome NAME</code> or <code>--chrID N</code>
+still selects one chromosome and retains the existing selected-output header.
+Files without per-tip range metadata retain their previous default behavior.</p>
+<div class="highlight"><pre><span></span><code><a id="__codelineno-5-1" name="__codelineno-5-1" href="#__codelineno-5-1"></a>panmanUtils<span class="w"> </span>-I<span class="w"> </span>panman/small.panman<span class="w"> </span>--fasta
+<a id="__codelineno-5-2" name="__codelineno-5-2" href="#__codelineno-5-2"></a>panmanUtils<span class="w"> </span>-I<span class="w"> </span>panman/small.panman<span class="w"> </span>--fasta<span class="w"> </span>--concatenate
+</code></pre></div>
+<p>Progressive LCS alignment uses CPU TBB workers, including with <code>--backend auto</code>
+and <code>--backend cuda</code>. <code>--threads</code> controls the shared TBB worker limit. One path
+seeds the pseudo-root; subsequent batches align against an immutable root with a
+shared homology index. Commits check sample ownership and rebuild the root once
+per batch. Batches contain at most 64 paths and use a conservative 256 MiB
+scratch estimate to limit simultaneous chaining jobs; one oversized path runs
+alone. This estimate is not a process memory limit: the root, shared index, input,
+and refinement graph require additional memory.</p>
+<p>Batch boundaries and commit order are independent of worker scheduling and thread
+count. Batching can create more initial copies than the previous sequential
+heuristic because jobs cannot match insertions made by another job in the same
+batch. Bounded refinement can merge compatible copies; it does not guarantee
+removing every extra copy. Tip sequences, chromosome ownership, and ordering are
+preserved. GPU inference and the on-disk schema are unchanged.</p>
+<p>Adaptive layout batches estimate scratch from incoming path lengths and indexed
+matching-pair counts, capped by the LCS match budget, rather than reserving the
+full budget for every short path. Each batch has at most 64 paths and a 256 MiB
+scratch estimate; one oversized job runs alone. Batches that insert no instances
+reuse both the root order and its position index. Sample ownership is always
+checked again, including when the index is reused. Progress and final layout
+statistics report index builds, reuses, batch count and largest batch. Changed
+batch boundaries can change block duplication relative to earlier builds.</p>
+<p>Output compression selects LZMA level 9 below 10,000,000,000 stored consensus
+bases, and level 3 at or above that threshold. The count follows the serialized
+consensus dictionary: duplicated instances of an identical packed consensus count
+once per tree; separate trees have separate dictionaries. Reconstructed genome
+lengths and Ns generated during FASTA export do not contribute. This threshold
+is a heuristic rather than a benchmark-derived cutoff. Set
+<code>--compression-level 0</code> through <code>--compression-level 9</code> to override it. The chosen
+level and consensus count are logged; file format and reader compatibility are
+unchanged.</p>
+<p><code>--threads N</code> controls both construction workers and LZMA compression workers.
+The compression log reports this requested limit; liblzma may use fewer workers
+when the serialized data contains fewer independent compression blocks. Worker
+memory requirements depend on the compression level, so more threads increase
+peak memory use. File format and readers remain compatible.</p>
+<h3 id="compact-coordinate-annotations">Compact coordinate annotations</h3>
+<p>New MAF construction writes <code>panman:maf-coordinates:v2</code> annotations. Each
+independent chunk stores a source name and chromosome length once, then uses
+printable variable-length integers for increasing block-ID and forward-start
+deltas. Flags omit unchanged alignment widths and default uppercase case;
+lowercase runs store offsets and lengths. The payload contains only ASCII, so it
+uses the existing annotation Text field without a schema change. Chunk payloads
+target 64 KiB and reset their delta state independently.</p>
+<p>The current reader supports both original v1 annotations and compact v2
+annotations. Files without coordinate annotations retain their historical
+behavior. Older executables that only understand v1 do not interpret v2
+coordinate annotations; use the updated reader for coordinate-preserving exports.
+Existing files are not rewritten automatically, and new imports use v2.</p>
+<p>A controlled 6,258-block / 54,566-row UCSC excerpt at LZMA level 9 shrank from
+1,594,996 to 1,397,816 bytes (12.4%). Coordinate annotation text shrank from
+2,565,698 to 332,968 bytes. Decoded coordinate tables, all noncoordinate serialized
+data, and exported MAF were identical. This is an excerpt benchmark, not a
+measurement of the complete all.maf dataset.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+  <script>var tabs=__md_get("__tabs");if(Array.isArray(tabs))e:for(var set of document.querySelectorAll(".tabbed-set")){var labels=set.querySelector(".tabbed-labels");for(var tab of tabs)for(var label of labels.getElementsByTagName("label"))if(label.innerText.trim()===tab){var input=document.getElementById(label.htmlFor);input.checked=!0;continue e}}</script>
+
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      &copy; 2024 <a href="https://github.com/TurakhiaLab"  target="_blank" rel="noopener">Turakhia Lab</a>
+
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+        
+<div class="md-social">
+  
+    
+    
+    
+    
+      
+      
+    
+    <a href="https://github.com/TurakhiaLab/panman" target="_blank" rel="noopener" title="github.com" class="md-social__link">
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M173.9 397.4c0 2-2.3 3.6-5.2 3.6-3.3.3-5.6-1.3-5.6-3.6 0-2 2.3-3.6 5.2-3.6 3-.3 5.6 1.3 5.6 3.6m-31.1-4.5c-.7 2 1.3 4.3 4.3 4.9 2.6 1 5.6 0 6.2-2s-1.3-4.3-4.3-5.2c-2.6-.7-5.5.3-6.2 2.3m44.2-1.7c-2.9.7-4.9 2.6-4.6 4.9.3 2 2.9 3.3 5.9 2.6 2.9-.7 4.9-2.6 4.6-4.6-.3-1.9-3-3.2-5.9-2.9M252.8 8C114.1 8 8 113.3 8 252c0 110.9 69.8 205.8 169.5 239.2 12.8 2.3 17.3-5.6 17.3-12.1 0-6.2-.3-40.4-.3-61.4 0 0-70 15-84.7-29.8 0 0-11.4-29.1-27.8-36.6 0 0-22.9-15.7 1.6-15.4 0 0 24.9 2 38.6 25.8 21.9 38.6 58.6 27.5 72.9 20.9 2.3-16 8.8-27.1 16-33.7-55.9-6.2-112.3-14.3-112.3-110.5 0-27.5 7.6-41.3 23.6-58.9-2.6-6.5-11.1-33.3 2.6-67.9 20.9-6.5 69 27 69 27 20-5.6 41.5-8.5 62.8-8.5s42.8 2.9 62.8 8.5c0 0 48.1-33.6 69-27 13.7 34.7 5.2 61.4 2.6 67.9 16 17.7 25.8 31.5 25.8 58.9 0 96.5-58.9 104.2-114.8 110.5 9.2 7.9 17 22.9 17 46.4 0 33.7-.3 75.4-.3 83.6 0 6.5 4.6 14.4 17.3 12.1C436.2 457.8 504 362.9 504 252 504 113.3 391.5 8 252.8 8M105.2 352.9c-1.3 1-1 3.3.7 5.2 1.6 1.6 3.9 2.3 5.2 1 1.3-1 1-3.3-.7-5.2-1.6-1.6-3.9-2.3-5.2-1m-10.8-8.1c-.7 1.3.3 2.9 2.3 3.9 1.6 1 3.6.7 4.3-.7.7-1.3-.3-2.9-2.3-3.9-2-.6-3.6-.3-4.3.7m32.4 35.6c-1.6 1.3-1 4.3 1.3 6.2 2.3 2.3 5.2 2.6 6.5 1 1.3-1.3.7-4.3-1.3-6.2-2.2-2.3-5.2-2.6-6.5-1m-11.4-14.7c-1.6 1-1.6 3.6 0 5.9s4.3 3.3 5.6 2.3c1.6-1.3 1.6-3.9 0-6.2-1.4-2.3-4-3.3-5.6-2"/></svg>
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": ".", "features": ["content.tabs.link", "content.code.annotation", "content.code.copy", "content.action.edit", "content.action.view", "content.tooltips", "toc.follow", "toc.integrate", "navigation.tabs", "navigation.sections", "navigation.path", "navigation.tabs.sticky", "navigation.instant.prefetch", "navigation.tracking", "navigation.footer", "navigation.expand", "search.highlight", "search.suggest"], "search": "assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": null}</script>
+    
+    
+      <script src="assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+    
+  </body>
+</html>
